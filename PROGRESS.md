@@ -25,7 +25,7 @@
 - **NPU Forge (`com.masaai.app.npuforge`، MIT License):** دمج محرك التحويل الكامل (`Converter`, `ConvertService`, `CheckpointInfo`, `SdxlVae`, `SpeedLora`, `InpaintDiff`, `OldChip`) وأدوات QAIRT وقوالب الرسوم البيانية داخل الـAPK لتحويل `.safetensors` (SD 1.5 / SDXL + دمج LoRA) إلى حزم QNN `.zip` على الهاتف مباشرة، مع زر إضافة الناتج مباشرة إلى **Local Dream** وتفريغ المحركات الثقيلة تلقائياً لحفظ الذاكرة.
 
 ## ما بقي
-- [ ] التحقق من نجاح بناء APK `MasaAi-v1.1-debug-apk` على GitHub Actions.
+- [x] التحقق من نجاح بناء APK `MasaAi-v1.1-debug-apk` على GitHub Actions (التشغيل [#52995803466](https://github.com/mohamadalmrseli2/masa-ai/actions/runs/52995803466)).
 - [ ] تجربة الإصلاحات الأربعة + Local Dream (QNN `.zip`) + NPU Forge على OnePlus 12.
 - [ ] المرحلة 2 (وكيل HTML) والمراحل 3 و4 و5.
 
