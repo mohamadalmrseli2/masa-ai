@@ -1,36 +1,46 @@
 # سجل التقدم — Masa Ai
 
 ## المرحلة الحالية
-**المرحلة 1 — الخطوة (1): Workflow يبني المحركين وAPK فارغاً للتحقق**
+**المرحلة 1 كاملة (الخطوات 1 إلى 6) — جاري التحقق من البناء المحلي وبناء GitHub Actions**
 
 ---
 
 ## ما تم
-- إنشاء مستودع GitHub (`mohamadalmrseli2/masa-ai`) ونسخ المواصفات إلى `SPEC.md`.
-- تهيئة مشروع Android بـKotlin + Jetpack Compose (`com.masaai.app`, `minSdk 28`, `targetSdk 35`, `arm64-v8a`) بواجهة عربية RTL وثيم داكن متناسق مع شعار **Masa Ai**.
-- تجهيز أيقونة التطبيق (`ic_launcher`, `ic_launcher_round`, `ic_launcher_foreground`) وشعار التطبيق الداخلي من الصورة المرفقة.
-- تفعيل `useLegacyPackaging = true` و`extractNativeLibs="true"` وتصاريح `<uses-native-library>` لـ`libOpenCL.so` و`libcdsprpc.so` (لدعم Adreno OpenCL وHexagon NPU على OnePlus 12 / Snapdragon 8 Gen 3).
-- التحقق من حالة `llama.cpp` PR #32766 (Dory 2.0): لا يزال مفتوحاً (`merged = false`)، لذلك يُبنى كمحرك منفصل `libmasa_llama_dory.so` مع فحص تلقائي لإلغاء الفرع إذا اندمج لاحقاً.
-- كتابة GitHub Actions workflow (`.github/workflows/build-apk.yml`) يبني بالتوازي وبالتخزين المؤقت (`actions/cache`):
-  - `llama.cpp` الرسمي (`libmasa_llama_official.so` + خلفيات `libggml-cpu.so` و`libggml-opencl.so` و`libggml-hexagon.so` و`libggml-htp-v*.so`).
-  - فرع Dory PR #32766 (`libmasa_llama_dory.so` ثابت للـCPU دون تعارض مكتبات).
-  - تجميع Debug APK (`MasaAi-step1-debug.apk`) مع التحقق من وجود الثنائيات داخله ورفعه كـArtifact.
-- شاشة تحقق أولية تعرض معلومات الجهاز والذاكرة وقائمة المحركات المضمّنة، وتوفر زر فحص مباشر يشغّل `--version` و`--list-devices` داخل عمليات منفصلة.
+### الخطوة (1): المحركان وبنية المشروع وGitHub Actions
+- إنشاء مستودع `mohamadalmrseli2/masa-ai` ونسخ المواصفات إلى `SPEC.md`.
+- تهيئة تطبيق **Masa Ai** بـKotlin + Jetpack Compose، عربي RTL، ثيم داكن، مع أيقونة التطبيق المرفقة (`ic_launcher`, `ic_launcher_round`, `ic_launcher_foreground`, `masa_ai_logo`).
+- بناء محركي `llama-server` لمعمارية `arm64-v8a` داخل `.github/workflows/build-apk.yml` مع Caching:
+  - `llama.cpp` الرسمي (`libmasa_llama_official.so` + `libggml-cpu.so` + `libggml-opencl.so` + `libadreno-opencl-kernels.so` + `libggml-hexagon.so` + `libggml-htp-v73/75/79/81/85.so` + `libmtmd.so`).
+  - فرع Dory (`PR #32766`، `libmasa_llama_dory.so` ثابت للـCPU دون تعارض مكتبات، مع فحص تلقائي لإلغائه عند اندماج الـPR).
+- نجاح بناء الخطوة 1 على GitHub Actions (التشغيل `#52976479368`).
 
-- نجح بناء GitHub Actions بالكامل (التشغيل [#52976479368](https://github.com/mohamadalmrseli2/masa-ai/actions/runs/52976479368)) وتوليد Artifact باسم `MasaAi-debug-apk` (`MasaAi-step1-debug.apk`):
-  - `Build Official llama.cpp (CPU + OpenCL + Hexagon)` نجح خلال 10m40s وتضمّن `libmasa_llama_official.so` + `libggml-cpu.so` + `libggml-opencl.so` + `libadreno-opencl-kernels.so` + `libggml-hexagon.so` + `libggml-htp-v73/75/79/81/85.so` + `libmtmd.so` + `libc++_shared.so` (مع تحقق `DT_NEEDED` من عدم وجود versioned SONAME أو ارتباط إجباري بـ`libOpenCL.so`).
-  - `Build Dory llama.cpp PR #32766 (CPU)` نجح خلال 4m24s وتضمّن `libmasa_llama_dory.so` كملف ثابت مستقل (16 MB).
-  - `Assemble Masa Ai APK (arm64-v8a)` نجح خلال 3m3s.
+### الخطوة (2): تشغيل المحرك الموحّد وإدارة النماذج
+- واجهة محرك موحّدة (`LlmEngine`) وتنفيذها عبر `LlamaServerEngine` (عملية منفصلة داخلية، محرك ثقيل واحد ونموذج واحد فقط في الذاكرة).
+- رجوع تلقائي من OpenCL أو Hexagon إلى CPU عند الفشل مع إشعار واضح للمستخدم.
+- استيراد ملفات GGUF و`mmproj` مع شريط تقدم، حذف النماذج، وقارئ ترويسة GGUF ثنائي (`GgufMetadataParser`) يستخرج المعمارية والكمّية والطبقات وطول السياق وقالب المحادثة ويفحص القدرات (أدوات، تفكير، رؤية، Dory2).
+- إعدادات لكل نموذج: المحرك، الخلفية، المسارات، طبقات GPU/NPU، طول السياق، temperature، top-p، system prompt، حلقات Dory (`1..4` افتراضي `2` عبر `--override-kv <arch>.num_loops=int:<N>`)، ومستوى التفكير (إيقاف/متوسط/كامل حسب القالب).
+- تحذير قبل تحميل نموذج أكبر من الذاكرة المتاحة، وملفات شخصية (برمجة، شات، سريع)، وضبط تلقائي لأسرع backend، وBenchmark ومقارنة محفوظة.
 
-## ما بقي في المرحلة 1
-- [x] الخطوة (1): بناء المحركين وAPK التحقق عبر GitHub Actions (بانتظار تجربة المستخدم على OnePlus 12).
-- [ ] الخطوة (2): تشغيل المحرك كخادم `llama-server` منفصل + استيراد نماذج GGUF وmmproj وقراءة قالب المحادثة والقدرات.
-- [ ] الخطوة (3): واجهة الشات الكاملة (Streaming، إيقاف، إعادة توليد، تعديل، Markdown وتلوين كود، سجل محادثات، بحث، تصدير، إرفاق ملفات وصور).
-- [ ] الخطوة (4): الاستكمال اللحظي للرد المقطوع + Foreground Service + prompt cache + تلخيص السياق.
-- [ ] الخطوة (5): السيرفر المحلي المتوافق مع OpenAI على `127.0.0.1` + توليد ونسخ وتجديد المفتاح المحلي.
-- [ ] الخطوة (6): الإعدادات لكل نموذج (تشمل Dory loops والتفكير)، الملفات الشخصية، تحذير الذاكرة، benchmark ومقارنة، مراقبة RAM والحرارة وtok/s، حارس الحرارة والبطارية، سجل الأعطال، والنسخ الاحتياطي.
+### الخطوة (3) و(4): الشات والاستكمال والخدمة الأمامية وPrompt Cache وتلخيص السياق
+- شات كامل بـStreaming مباشر، إيقاف، إعادة توليد، تعديل رسالة وإعادة إرسال، Markdown وتلوين كود مع نسخ، بطاقة تفكير قابلة للطي، سجل محادثات بـSQLite WAL مع بحث وتصدير (Markdown وJSON)، وإرفاق ملفات وصور (رؤية عبر `mmproj` أو محتوى نصي).
+- **الاستكمال الحرفي (`Resume`):** حفظ لحظي للرد وحالته وإعداداته أثناء التوليد؛ وبعد أي انقطاع أو إيقاف أو انهيار عملية المحرك يكمل من آخر حرف محفوظ كبداية لرد النموذج نفسه (عبر `/apply-template` + `/completion` مع بديل assistant prefill)، مع زر **"أكمل"** افتراضياً وخيار الاستكمال التلقائي.
+- خدمة أمامية (`MasaEngineService` من نوع `dataSync`) بإشعار حي وزر إيقاف.
+- حفظ واستعادة `prompt cache` عبر `--slot-save-path` و`/slots/0?action=save|restore`.
+- تلخيص السياق تلقائياً قبل امتلائه (ويدوياً بضغطة زر).
+
+### الخطوة (5): السيرفر المحلي والمفتاح
+- سيرفر محلي متوافق مع OpenAI (`LocalOpenAiProxyServer`) يعمل حصراً على `127.0.0.1` مع توليد مفتاح محلي (`masa-sk-...`) ونسخه وتجديده وتشغيله/إيقافه دون إعادة تحميل النموذج، مع مثال `curl` جاهز للنسخ.
+
+### الخطوة (6): مراقبة النظام وحارس الحرارة والبطارية والسجلات والنسخ الاحتياطي
+- مراقبة حية لـRAM المتاح والإجمالي واستهلاك عملية المحرك (`VmRSS`) والحرارة والبطارية وسرعة `tok/s`.
+- حارس حرارة وبطارية بإعدادات قابلة للتعديل وإيقاف مؤقت تلقائي يحفظ الرد المقطوع للاستكمال.
+- سجل أعطال عام (`UncaughtExceptionHandler`) وسجل حي لمخرجات المحرك وفحص عتاد مباشر (`--version` / `--list-devices`) مع نسخ ومسح.
+- نسخ احتياطي واستعادة بصيغة ZIP يشمل المحادثات والإعدادات والمفتاح المحلي ونتائج Benchmark ومفتاح توقيع APK (`Keystore`).
+
+## ما بقي
+- [ ] التحقق من نجاح بناء APK النهائي للمرحلة 1 محلياً وعلى GitHub Actions.
+- [ ] التحقق على جهاز OnePlus 12 حقيقي من شرط نجاح المرحلة 1 (نموذجان مختلفان يردّان، والرد المقطوع يكتمل من آخر حرف).
+- [ ] المراحل 2 إلى 5 (غير مطلوبة في هذه المرحلة).
 
 ## الأخطاء والملاحظات
-- لا توجد أخطاء بناء.
-- ما لم يُختبر بعد (يتطلب جهاز OnePlus 12 حقيقي): تثبيت الـAPK، تشغيل عمليتي `libmasa_llama_official.so` و`libmasa_llama_dory.so` تحت سياسة SELinux على الجهاز، والتحقق من ظهور Adreno 750 OpenCL وHexagon HTP v75 في مخرجات `--list-devices`.
-- تنبيه غير مؤثر في GitHub Actions: توصية بترقية `actions/setup-java@v4` إلى `v5` (سنحدّثها في الخطوة التالية).
+- لا توجد أخطاء مسجلة حالياً؛ بانتظار نتيجة البناء المحلي ثم GitHub Actions.
