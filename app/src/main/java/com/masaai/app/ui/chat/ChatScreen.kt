@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -116,7 +117,11 @@ fun ChatScreen(
     val contextLimit = activeModel?.settings?.contextSize ?: 4096
     val contextFraction = (uiState.estimatedContextUsedTokens.toFloat() / contextLimit.coerceAtLeast(512).toFloat()).coerceIn(0f, 1f)
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
+    ) {
         // Chat top bar: History, Title, New Chat, Context Summary, Export
         Surface(
             modifier = Modifier.fillMaxWidth(),

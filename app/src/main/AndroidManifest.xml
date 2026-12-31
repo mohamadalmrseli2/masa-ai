@@ -41,5 +41,10 @@
             android:name=".service.MasaEngineService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".npuforge.ConvertService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 </manifest>

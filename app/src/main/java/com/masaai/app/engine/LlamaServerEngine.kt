@@ -135,6 +135,7 @@ class LlamaServerEngine(
     override suspend fun loadModel(
         model: ImportedModel,
         backendOverride: BackendChoice?,
+        allowCpuFallback: Boolean,
     ): Result<EngineSnapshot> = lifecycleMutex.withLock {
         withContext(Dispatchers.IO) {
             // Strictly enforce one heavy engine & one model in memory
@@ -157,7 +158,7 @@ class LlamaServerEngine(
                 else -> pickDefaultAutoBackend(devices)
             }
 
-            val firstAttempt = startProcessAndWaitHealth(
+            var firstAttempt = startProcessAndWaitHealth(
                 model = model,
                 engineId = resolvedEngine,
                 backend = requestedBackend,
@@ -168,8 +169,33 @@ class LlamaServerEngine(
                 return@withContext firstAttempt
             }
 
-            // Automatic fallback to CPU if OpenCL or Hexagon failed (per SPEC)
-            if (requestedBackend != BackendChoice.CPU) {
+            // If OpenCL or Hexagon hit memory/IOVA pressure at high ngl, retry once with conservative partial offload before falling back to CPU
+            if ((requestedBackend == BackendChoice.OPENCL || requestedBackend == BackendChoice.HEXAGON) &&
+                model.settings.gpuLayers > 16
+            ) {
+                val partialLayers = if (model.layerCount > 8) (model.layerCount / 2).coerceIn(12, 24) else 16
+                logStore.log(
+                    "ENGINE",
+                    "إعادة محاولة ${requestedBackend.labelAr} بتفريغ جزئي للطبقات (ngl=$partialLayers) لتفادي ضغط الذاكرة...",
+                    level = "WARN",
+                )
+                stopProcessLocked(intentional = true)
+                val partialModel = model.copy(settings = model.settings.copy(gpuLayers = partialLayers))
+                val partialAttempt = startProcessAndWaitHealth(
+                    model = partialModel,
+                    engineId = resolvedEngine,
+                    backend = requestedBackend,
+                    devices = devices,
+                    fallbackNotice = "تم تحميل ${requestedBackend.labelAr} بتفريغ جزئي ($partialLayers طبقة) للحفاظ على الذاكرة.",
+                )
+                if (partialAttempt.isSuccess) {
+                    return@withContext partialAttempt
+                }
+                firstAttempt = partialAttempt
+            }
+
+            // Automatic fallback to CPU if OpenCL or Hexagon failed (per SPEC), unless disabled for explicit benchmark
+            if (allowCpuFallback && requestedBackend != BackendChoice.CPU) {
                 val failureReason = firstAttempt.exceptionOrNull()?.message ?: "تعذّر تهيئة الخلفية"
                 val notice = "فشل تشغيل ${requestedBackend.labelAr} ($failureReason) — تم الرجوع تلقائياً إلى CPU."
                 logStore.log("ENGINE", notice, level = "WARN")
@@ -186,6 +212,13 @@ class LlamaServerEngine(
             }
 
             return@withContext firstAttempt
+        }
+    }
+
+    override fun updateActiveModelSettings(updatedModel: ImportedModel) {
+        val current = _snapshot.value
+        if (current.activeModel?.id == updatedModel.id) {
+            _snapshot.value = current.copy(activeModel = updatedModel)
         }
     }
 
@@ -287,6 +320,12 @@ class LlamaServerEngine(
                 env["ADSP_LIBRARY_PATH"] = "$nativeLibDir;/vendor/lib/rfsa/adsp;/system/lib/rfsa/adsp;/dsp"
                 env["GGML_HEXAGON_LIBHTP_DIR"] = nativeLibDir
                 env["GGML_OPENCL_KERNEL_CACHE_DIR"] = openClCacheDir.absolutePath
+                env["GGML_OPENCL_ADRENO_USE_LARGE_BUFFER"] = "1"
+                if (backend == BackendChoice.HEXAGON) {
+                    env["GGML_HEXAGON_HOSTBUF"] = "0"
+                    env["GGML_HEXAGON_DMA64"] = "1"
+                    env["GGML_HEXAGON_POWER_MODE"] = "burst"
+                }
             }.start()
         } catch (t: Throwable) {
             val err = "فشل إطلاق عملية المحرك: ${t.message}"
@@ -398,12 +437,12 @@ class LlamaServerEngine(
             "--parallel", "1",
         )
 
-        // Vision multimodal projector (mmproj) if linked
-        if (!model.mmprojPath.isNullOrBlank() && File(model.mmprojPath).exists()) {
+        // Vision multimodal projector (mmproj) if actually linked on disk
+        if (model.hasLinkedMmproj && model.mmprojPath != null) {
             args += listOf("--mmproj", model.mmprojPath)
         }
 
-        // Backend selection
+        // Backend selection with Snapdragon 8 Gen 3 memory & IOVA optimizations
         when (backend) {
             BackendChoice.CPU -> {
                 if (helpText.contains("--device")) {
@@ -416,12 +455,26 @@ class LlamaServerEngine(
                 if (helpText.contains("--device")) {
                     args += listOf("--device", devId)
                 }
+                // --no-mmap prevents Android LMK OOM (code=137) caused by holding both mmap page cache + OpenCL buffers in unified RAM
+                if (helpText.contains("--no-mmap")) {
+                    args += "--no-mmap"
+                }
+                if (helpText.contains("--no-host")) {
+                    args += "--no-host"
+                }
                 args += listOf("-ngl", s.gpuLayers.coerceIn(0, 999).toString())
             }
             BackendChoice.HEXAGON -> {
                 val devId = devices.firstOrNull { it.backend == BackendChoice.HEXAGON }?.id ?: "HTP0"
                 if (helpText.contains("--device")) {
                     args += listOf("--device", devId)
+                }
+                // Fixes "ggml-hex: HTP0 possibly out of IOVA space, try --no-host" on Snapdragon 8 Gen 3!
+                if (helpText.contains("--no-host")) {
+                    args += "--no-host"
+                }
+                if (helpText.contains("--no-mmap")) {
+                    args += "--no-mmap"
                 }
                 args += listOf("-ngl", s.gpuLayers.coerceIn(0, 999).toString())
             }
@@ -441,17 +494,21 @@ class LlamaServerEngine(
             args += listOf("--override-kv", "$archKey.num_loops=int:$loops")
         }
 
-        // Thinking / Reasoning configuration (only pass flags supported by this binary's --help)
-        if (model.capabilities.supportsThinking) {
-            when (s.thinkingMode) {
-                ThinkingMode.OFF -> {
-                    if (helpText.contains("--reasoning ")) {
-                        args += listOf("--reasoning", "off")
-                    } else if (helpText.contains("--reasoning-budget")) {
-                        args += listOf("--reasoning-budget", "0")
-                    }
+        // Thinking / Reasoning configuration (always enforce OFF even if metadata didn't explicitly flag thinking)
+        when (s.thinkingMode) {
+            ThinkingMode.OFF -> {
+                if (helpText.contains("--reasoning ")) {
+                    args += listOf("--reasoning", "off")
                 }
-                ThinkingMode.MEDIUM -> {
+                if (helpText.contains("--no-reasoning-preserve")) {
+                    args += "--no-reasoning-preserve"
+                }
+                if (helpText.contains("--reasoning-budget")) {
+                    args += listOf("--reasoning-budget", "0")
+                }
+            }
+            ThinkingMode.MEDIUM -> {
+                if (model.capabilities.supportsThinking) {
                     if (helpText.contains("--reasoning-format")) {
                         args += listOf("--reasoning-format", "deepseek")
                     }
@@ -462,7 +519,9 @@ class LlamaServerEngine(
                         args += listOf("--reasoning-effort", "medium")
                     }
                 }
-                ThinkingMode.FULL -> {
+            }
+            ThinkingMode.FULL -> {
+                if (model.capabilities.supportsThinking) {
                     if (helpText.contains("--reasoning-format")) {
                         args += listOf("--reasoning-format", "deepseek")
                     }
@@ -538,6 +597,11 @@ class LlamaServerEngine(
             put("cache_prompt", true)
             put("timings_per_token", true)
             put("stream_options", buildJsonObject { put("include_usage", true) })
+            put("chat_template_kwargs", buildThinkingTemplateKwargs(settings.thinkingMode))
+            if (settings.thinkingMode == ThinkingMode.OFF) {
+                put("enable_thinking", false)
+                put("reasoning_budget", 0)
+            }
         }
 
         val request = Request.Builder()
@@ -546,7 +610,30 @@ class LlamaServerEngine(
             .post(bodyJson.toString().toRequestBody(jsonMediaType))
             .build()
 
-        executeSseChatRequest(request, initialInThink = false, onChunk = onChunk)
+        executeSseChatRequest(
+            request = request,
+            initialInThink = false,
+            suppressThinking = settings.thinkingMode == ThinkingMode.OFF,
+            onChunk = onChunk,
+        )
+    }
+
+    private fun buildThinkingTemplateKwargs(mode: ThinkingMode): JsonObject = buildJsonObject {
+        when (mode) {
+            ThinkingMode.OFF -> {
+                put("enable_thinking", false)
+                put("thinking", false)
+                put("preserve_reasoning", false)
+            }
+            ThinkingMode.MEDIUM -> {
+                put("enable_thinking", true)
+                put("reasoning_effort", "medium")
+            }
+            ThinkingMode.FULL -> {
+                put("enable_thinking", true)
+                put("reasoning_effort", "high")
+            }
+        }
     }
 
     // ---- Exact Character-Level Resume Continuation ----
@@ -626,6 +713,11 @@ class LlamaServerEngine(
             put("continue_final_message", true)
             put("add_generation_prompt", false)
             put("timings_per_token", true)
+            put("chat_template_kwargs", buildThinkingTemplateKwargs(settings.thinkingMode))
+            if (settings.thinkingMode == ThinkingMode.OFF) {
+                put("enable_thinking", false)
+                put("reasoning_budget", 0)
+            }
         }
         val request = Request.Builder()
             .url("$baseUrl/v1/chat/completions")
@@ -633,7 +725,12 @@ class LlamaServerEngine(
             .post(bodyJson.toString().toRequestBody(jsonMediaType))
             .build()
 
-        executeSseChatRequest(request, initialInThink = false, onChunk = onChunk)
+        executeSseChatRequest(
+            request = request,
+            initialInThink = false,
+            suppressThinking = settings.thinkingMode == ThinkingMode.OFF,
+            onChunk = onChunk,
+        )
     }
 
     private fun applyTemplate(baseUrl: String, messagesArray: JsonArray): String? {
@@ -658,6 +755,7 @@ class LlamaServerEngine(
     private suspend fun executeSseChatRequest(
         request: Request,
         initialInThink: Boolean,
+        suppressThinking: Boolean = false,
         onChunk: suspend (StreamChunk) -> Unit,
     ): Result<StreamChunk> {
         val call = httpClient.newCall(request)
@@ -710,7 +808,7 @@ class LlamaServerEngine(
                     } else {
                         "" to ""
                     }
-                    val totalThink = reasoningPiece + splitThink
+                    val totalThink = if (suppressThinking) "" else (reasoningPiece + splitThink)
 
                     if (totalThink.isNotEmpty() || splitContent.isNotEmpty()) {
                         tokenCount++
@@ -947,7 +1045,7 @@ class LlamaServerEngine(
         model: ImportedModel,
         backend: BackendChoice,
     ): Result<BenchmarkRunOutput> = withContext(Dispatchers.IO) {
-        val loadRes = loadModel(model, backendOverride = backend)
+        val loadRes = loadModel(model, backendOverride = backend, allowCpuFallback = false)
         if (loadRes.isFailure) {
             return@withContext Result.failure(loadRes.exceptionOrNull() ?: IllegalStateException("فشل تحميل النموذج للاختبار"))
         }

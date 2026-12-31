@@ -13,8 +13,8 @@ android {
         applicationId = "com.masaai.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.0-phase1"
+        versionCode = 3
+        versionName = "1.1.0-phase1+sd"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -26,6 +26,7 @@ android {
         buildConfigField("String", "LLAMA_OFFICIAL_SHA", "\"$officialCommit\"")
         buildConfigField("String", "LLAMA_DORY_SHA", "\"$doryCommit\"")
         buildConfigField("String", "LLAMA_DORY_MODE", "\"$doryMode\"")
+        buildConfigField("boolean", "HEAP_RAM_TEST", "false")
     }
 
     buildTypes {
@@ -57,8 +58,20 @@ android {
 
     packaging {
         jniLibs {
-            // Required so Android extracts llama-server binaries into nativeLibraryDir with execute permissions.
+            // Required so Android extracts executables into nativeLibraryDir with execute permissions.
             useLegacyPackaging = true
+            // Never strip Qualcomm QNN / Hexagon DSP skel libraries or embedded executables (stripping alters skel checksums).
+            keepDebugSymbols += "**/libQnn*.so"
+            keepDebugSymbols += "**/libggml-htp-*.so"
+            keepDebugSymbols += "**/libstable_diffusion_core.so"
+            keepDebugSymbols += "**/libtplconv.so"
+            keepDebugSymbols += "**/libcomponentconv.so"
+            keepDebugSymbols += "**/libzstdpatch.so"
+            keepDebugSymbols += "**/libqnncontextgen.so"
+            keepDebugSymbols += "**/libulexec.so"
+            keepDebugSymbols += "**/libgraphrec_record.so"
+            keepDebugSymbols += "**/libcompiler_heap.so"
+            keepDebugSymbols += "**/libmasa_llama_*.so"
         }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"

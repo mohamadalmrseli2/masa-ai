@@ -5,6 +5,7 @@ import com.masaai.app.data.MasaDatabase
 import com.masaai.app.data.ModelRepository
 import com.masaai.app.engine.LlamaServerEngine
 import com.masaai.app.engine.LlmEngine
+import com.masaai.app.imagegen.LocalDreamEngine
 import com.masaai.app.server.LocalOpenAiProxyServer
 import com.masaai.app.system.BackupManager
 import com.masaai.app.system.CrashAndLogStore
@@ -38,6 +39,15 @@ class MasaAppContainer(application: Application) {
             _systemEvents.tryEmit(SystemEvent.EngineUnexpectedExit(reason))
         },
         systemMonitorProvider = { if (::systemMonitor.isInitialized) systemMonitor else null },
+    )
+
+    val localDreamEngine = LocalDreamEngine(
+        context = application,
+        logStore = logStore,
+        onBeforeStartHeavyEngine = {
+            // Strictly enforce one heavy engine in memory: unload LLM before starting Stable Diffusion NPU/CPU
+            engine.unloadModel()
+        },
     )
 
     val localServer = LocalOpenAiProxyServer(

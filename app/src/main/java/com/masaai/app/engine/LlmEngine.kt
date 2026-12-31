@@ -69,7 +69,10 @@ interface LlmEngine {
     suspend fun loadModel(
         model: ImportedModel,
         backendOverride: BackendChoice? = null,
+        allowCpuFallback: Boolean = true,
     ): Result<EngineSnapshot>
+
+    fun updateActiveModelSettings(updatedModel: ImportedModel)
 
     suspend fun unloadModel()
 

@@ -134,9 +134,12 @@ data class ImportedModel(
     val settings: ModelSettings = ModelSettings(),
     val importedAt: Long = System.currentTimeMillis(),
 ) {
+    val hasLinkedMmproj: Boolean
+        get() = !mmprojPath.isNullOrBlank() && java.io.File(mmprojPath).exists()
+
     val effectiveCapabilities: GgufCapabilities
         get() = capabilities.copy(
-            supportsVision = capabilities.supportsVision || !mmprojPath.isNullOrBlank(),
+            supportsVision = capabilities.supportsVision || hasLinkedMmproj,
         )
 }
 

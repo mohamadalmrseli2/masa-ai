@@ -257,11 +257,78 @@ jobs:
           name: engine-dory-arm64
           path: app/src/main/jniLibs/arm64-v8a
 
-      - name: Verify staged jniLibs
+      - name: Restore cached Local Dream + NPU Forge native packages
+        id: cache-sd-npu
+        uses: actions/cache@v4
+        with:
+          path: |
+            .ci-sd-npu-cache
+          key: sd-localdream-v2.8.1-npuforge-v1.0.14-arm64-v1
+
+      - name: Fetch and stage Local Dream (v2.8.1) & NPU Forge (v1.0.14) binaries and assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p .ci-sd-npu-cache/jniLibs .ci-sd-npu-cache/assets
+
+          if [ ! -f .ci-sd-npu-cache/jniLibs/libstable_diffusion_core.so ] || [ ! -f .ci-sd-npu-cache/jniLibs/libqnncontextgen.so ]; then
+            TMP_DIR=$(mktemp -d)
+            echo "Downloading Local Dream v2.8.1 APK..."
+            curl -fL --retry 3 -o "$TMP_DIR/localdream.apk" \
+              "https://github.com/xororz/local-dream/releases/download/v2.8.1/LocalDream_armv8a_2.8.1.apk"
+
+            echo "Downloading NPU Forge v1.0.14 APK..."
+            curl -fL --retry 3 -o "$TMP_DIR/npuforge.apk" \
+              "https://github.com/AbrahamPaulJ/npuforge/releases/download/v1.0.14/npuforge-1.0.14.apk"
+
+            # Extract Local Dream core binary + QNN runtime libs + MNN base assets
+            unzip -q -j "$TMP_DIR/localdream.apk" "lib/arm64-v8a/libstable_diffusion_core.so" -d .ci-sd-npu-cache/jniLibs/
+            mkdir -p "$TMP_DIR/ld_assets"
+            unzip -q "$TMP_DIR/localdream.apk" "assets/qnnlibs/*" "assets/cvtbase/*" -d "$TMP_DIR/ld_assets"
+            cp -r "$TMP_DIR/ld_assets/assets/qnnlibs" .ci-sd-npu-cache/assets/
+            cp -r "$TMP_DIR/ld_assets/assets/cvtbase" .ci-sd-npu-cache/assets/
+
+            # Extract NPU Forge QAIRT compiler binaries + QNN libs + graph templates
+            unzip -q -j "$TMP_DIR/npuforge.apk" \
+              "lib/arm64-v8a/libQnn*.so" \
+              "lib/arm64-v8a/libcompiler_heap.so" \
+              "lib/arm64-v8a/libcomponentconv.so" \
+              "lib/arm64-v8a/libgraphrec_record.so" \
+              "lib/arm64-v8a/libqnncontextgen.so" \
+              "lib/arm64-v8a/libtplconv.so" \
+              "lib/arm64-v8a/libulexec.so" \
+              "lib/arm64-v8a/libzstdpatch.so" \
+              -d .ci-sd-npu-cache/jniLibs/
+            mkdir -p "$TMP_DIR/nf_assets"
+            unzip -q "$TMP_DIR/npuforge.apk" \
+              "assets/components_sd15/*" \
+              "assets/components_sdxl/*" \
+              "assets/template/*" \
+              "assets/template_inpaint/*" \
+              "assets/template_sdxl/*" \
+              "assets/template_sdxl_swap/*" \
+              "assets/template_swap/*" \
+              -d "$TMP_DIR/nf_assets"
+            cp -r "$TMP_DIR/nf_assets/assets/"* .ci-sd-npu-cache/assets/
+            rm -rf "$TMP_DIR"
+          fi
+
+          mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/assets
+          cp -n .ci-sd-npu-cache/jniLibs/*.so app/src/main/jniLibs/arm64-v8a/
+          cp -r .ci-sd-npu-cache/assets/* app/src/main/assets/
+
+      - name: Verify staged jniLibs and assets
         run: |
           set -euo pipefail
           ls -lh app/src/main/jniLibs/arm64-v8a/
+          ls -lh app/src/main/assets/
           test -f app/src/main/jniLibs/arm64-v8a/libmasa_llama_official.so
+          test -f app/src/main/jniLibs/arm64-v8a/libstable_diffusion_core.so
+          test -f app/src/main/jniLibs/arm64-v8a/libqnncontextgen.so
+          test -f app/src/main/jniLibs/arm64-v8a/libtplconv.so
+          test -d app/src/main/assets/qnnlibs
+          test -d app/src/main/assets/template
           if [ "${{ needs.build-dory-engine.outputs.mode }}" = "pr-32766" ]; then
             test -f app/src/main/jniLibs/arm64-v8a/libmasa_llama_dory.so
           fi
@@ -275,17 +342,17 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace
 
-      - name: Verify APK contains embedded engines
+      - name: Verify APK contains all embedded engines
         run: |
           set -euo pipefail
           APK="app/build/outputs/apk/debug/app-debug.apk"
           ls -lh "$APK"
-          unzip -l "$APK" | grep "lib/arm64-v8a/"
-          cp "$APK" MasaAi-phase1-debug.apk
+          unzip -l "$APK" | grep "lib/arm64-v8a/" | head -n 45
+          cp "$APK" MasaAi-v1.1-LocalDream-NpuForge-debug.apk
 
       - name: Upload Masa Ai APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MasaAi-phase1-debug-apk
-          path: MasaAi-phase1-debug.apk
+          name: MasaAi-v1.1-debug-apk
+          path: MasaAi-v1.1-LocalDream-NpuForge-debug.apk
           retention-days: 30

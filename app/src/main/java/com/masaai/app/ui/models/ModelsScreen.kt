@@ -431,7 +431,11 @@ private fun ModelItemCard(
                 if (caps.isDory) CapabilityChip("Dory2 (Loops=${model.settings.doryLoops})", MasaColors.GoldSecondary)
                 if (caps.supportsThinking) CapabilityChip("تفكير: ${model.settings.thinkingMode.labelAr}", MasaColors.CyanPrimary)
                 if (caps.supportsTools) CapabilityChip("أدوات", MasaColors.CyanPrimary)
-                if (caps.supportsVision) CapabilityChip("رؤية (mmproj)", MasaColors.Success)
+                if (model.hasLinkedMmproj) {
+                    CapabilityChip("رؤية (mmproj جاهز)", MasaColors.Success)
+                } else if (caps.supportsVision) {
+                    CapabilityChip("رؤية (يتطلب mmproj)", MasaColors.Warning)
+                }
                 if (caps.hasChatTemplate) CapabilityChip("قالب GGUF", MasaColors.TextSecondary)
                 CapabilityChip("Ctx ${model.settings.contextSize}", MasaColors.TextSecondary)
                 CapabilityChip(model.settings.backendChoice.labelAr, MasaColors.TextSecondary)

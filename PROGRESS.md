@@ -1,49 +1,34 @@
 # سجل التقدم — Masa Ai
 
 ## المرحلة الحالية
-**المرحلة 1 مكتملة (الخطوات 1 إلى 6) — نجح بناء الـAPK على GitHub Actions**
+**المرحلة 1 (محدثة v1.1.0): إصلاح جميع ملاحظات التجربة الحقيقية + دمج Local Dream (مع استيراد QNN ZIP) + دمج NPU Forge**
 
 ---
 
 ## ما تم
-### الخطوة (1): المحركان وبنية المشروع وGitHub Actions
-- إنشاء مستودع `mohamadalmrseli2/masa-ai` ونسخ المواصفات إلى `SPEC.md`.
-- تهيئة تطبيق **Masa Ai** بـKotlin + Jetpack Compose، عربي RTL، ثيم داكن، مع أيقونة التطبيق المرفقة (`ic_launcher`, `ic_launcher_round`, `ic_launcher_foreground`, `masa_ai_logo`).
-- بناء محركي `llama-server` لمعمارية `arm64-v8a` داخل `.github/workflows/build-apk.yml` مع Caching ومصادقة `GITHUB_TOKEN`:
-  - `llama.cpp` الرسمي (`libmasa_llama_official.so` + `libggml-cpu.so` + `libggml-opencl.so` + `libadreno-opencl-kernels.so` + `libggml-hexagon.so` + `libggml-htp-v73/75/79/81/85.so` + `libmtmd.so`).
-  - فرع Dory (`PR #32766`، `libmasa_llama_dory.so` ثابت للـCPU دون تعارض مكتبات، مع فحص تلقائي لإلغائه عند اندماج الـPR).
-- نجاح بناء الـAPK النهائي للمرحلة 1 على GitHub Actions (التشغيل [#52982612957](https://github.com/mohamadalmrseli2/masa-ai/actions/runs/52982612957)) ورفع الـArtifact باسم `MasaAi-phase1-debug-apk` (`MasaAi-phase1-debug.apk`).
+### المرحلة 1 (الأساس الكامل)
+- محركا `llama.cpp` الرسمي (`CPU` / `OpenCL` / `Hexagon`) و`Dory PR #32766` (`CPU`) داخل الـAPK.
+- قارئ ترويسة GGUF ثنائي، إعدادات لكل نموذج (شاملة حلقات Dory `1..4` ومستوى التفكير)، ملفات شخصية (`برمجة` / `شات` / `سريع`)، تحذير RAM، ضبط تلقائي لأسرع backend، وBenchmark مع مقارنة.
+- شات كامل بـStreaming، Markdown وتلوين كود، إرفاق ملفات وصور، سجل SQLite WAL مع بحث وتصدير، **الاستكمال الحرفي**، Foreground Service، حفظ واستعادة `prompt cache`، وتلخيص السياق.
+- السيرفر المحلي المتوافق مع OpenAI على `127.0.0.1` مع مفتاح محلي، ومراقبة RAM/الحرارة/البطارية/`tok/s`، حارس الحرارة والبطارية، سجل الأعطال، والنسخ الاحتياطي ZIP (شاملاً مفتاح توقيع APK).
 
-### الخطوة (2): تشغيل المحرك الموحّد وإدارة النماذج
-- واجهة محرك موحّدة (`LlmEngine`) وتنفيذها عبر `LlamaServerEngine` (عملية منفصلة داخلية، محرك ثقيل واحد ونموذج واحد فقط في الذاكرة).
-- رجوع تلقائي من OpenCL أو Hexagon إلى CPU عند الفشل مع إشعار واضح للمستخدم.
-- استيراد ملفات GGUF و`mmproj` مع شريط تقدم، حذف النماذج، وقارئ ترويسة GGUF ثنائي (`GgufMetadataParser`) يستخرج المعمارية والكمّية والطبقات وطول السياق وقالب المحادثة ويفحص القدرات (أدوات، تفكير، رؤية، Dory2).
-- إعدادات لكل نموذج: المحرك، الخلفية، المسارات، طبقات GPU/NPU، طول السياق، temperature، top-p، system prompt، حلقات Dory (`1..4` افتراضي `2` عبر `--override-kv <arch>.num_loops=int:<N>`)، ومستوى التفكير (إيقاف/متوسط/كامل حسب القالب).
-- تحذير قبل تحميل نموذج أكبر من الذاكرة المتاحة، وملفات شخصية (برمجة، شات، سريع)، وضبط تلقائي لأسرع backend، وBenchmark ومقارنة محفوظة.
+### إصلاحات التجربة على OnePlus 12 (v1.1.0)
+- **لوحة المفاتيح وزر الإرسال:** إخفاء شريط التنقل السفلي أثناء ظهور لوحة المفاتيح مع `consumeWindowInsets` و`imePadding()` في `ChatScreen` لإبقاء مربع الكتابة وزر الإرسال ظاهرين فوق الكيبورد دائماً.
+- **Hexagon NPU (`HTP0 out of IOVA space`):** تمرير `--no-host` و`--no-mmap` مع `GGML_HEXAGON_HOSTBUF=0` و`GGML_HEXAGON_DMA64=1` و`GGML_HEXAGON_POWER_MODE=burst`، بالإضافة إلى محاولة تفريغ جزئي تلقائي قبل الرجوع للـCPU.
+- **OpenCL Adreno GPU (`code=137` OOM):** تمرير `--no-mmap` و`--no-host` مع `GGML_OPENCL_ADRENO_USE_LARGE_BUFFER=1` + محاولة تفريغ جزئي قبل الرجوع للـCPU، وتعطيل الرجوع الصامت للـCPU أثناء Benchmark حتى لا تُسجّل نتائج CPU مكررة.
+- **الرؤية (`mmproj`):** التفريق بين `capabilities.supportsVision` (النموذج يدعم الرؤية ويتطلب `mmproj`) وبين `hasLinkedMmproj` (ملف `mmproj` مربوط فعلياً)، بحيث لا تُرسل صور للمحرك قبل ربط `mmproj`.
+- **تعطيل التفكير في جميع الرسائل:** تمرير `--reasoning off --no-reasoning-preserve --reasoning-budget 0` عند التشغيل + إرسال `chat_template_kwargs: {"enable_thinking": false, "thinking": false, "preserve_reasoning": false}` في كل طلب، مع إعادة تحميل تلقائية للمحرك عند تعديل الإعدادات التشغيلية للنموذج المحمّل.
 
-### الخطوة (3) و(4): الشات والاستكمال والخدمة الأمامية وPrompt Cache وتلخيص السياق
-- شات كامل بـStreaming مباشر، إيقاف، إعادة توليد، تعديل رسالة وإعادة إرسال، Markdown وتلوين كود مع نسخ، بطاقة تفكير قابلة للطي، سجل محادثات بـSQLite WAL مع بحث وتصدير (Markdown وJSON)، وإرفاق ملفات وصور (رؤية عبر `mmproj` أو محتوى نصي).
-- **الاستكمال الحرفي (`Resume`):** حفظ لحظي للرد وحالته وإعداداته أثناء التوليد؛ وبعد أي انقطاع أو إيقاف أو انهيار عملية المحرك يكمل من آخر حرف محفوظ كبداية لرد النموذج نفسه (عبر `/apply-template` + `/completion` مع بديل assistant prefill)، مع زر **"أكمل"** افتراضياً وخيار الاستكمال التلقائي.
-- خدمة أمامية (`MasaEngineService` من نوع `dataSync`) بإشعار حي وزر إيقاف.
-- حفظ واستعادة `prompt cache` عبر `--slot-save-path` و`/slots/0?action=save|restore`.
-- تلخيص السياق تلقائياً قبل امتلائه (ويدوياً بضغطة زر).
-
-### الخطوة (5): السيرفر المحلي والمفتاح
-- سيرفر محلي متوافق مع OpenAI (`LocalOpenAiProxyServer`) يعمل حصراً على `127.0.0.1` مع توليد مفتاح محلي (`masa-sk-...`) ونسخه وتجديده وتشغيله/إيقافه دون إعادة تحميل النموذج، مع مثال `curl` جاهز للنسخ.
-
-### الخطوة (6): مراقبة النظام وحارس الحرارة والبطارية والسجلات والنسخ الاحتياطي
-- مراقبة حية لـRAM المتاح والإجمالي واستهلاك عملية المحرك (`VmRSS`) والحرارة والبطارية وسرعة `tok/s`.
-- حارس حرارة وبطارية بإعدادات قابلة للتعديل وإيقاف مؤقت تلقائي يحفظ الرد المقطوع للاستكمال.
-- سجل أعطال عام (`UncaughtExceptionHandler`) وسجل حي لمخرجات المحرك وفحص عتاد مباشر (`--version` / `--list-devices`) مع نسخ ومسح.
-- نسخ احتياطي واستعادة بصيغة ZIP يشمل المحادثات والإعدادات والمفتاح المحلي ونتائج Benchmark ومفتاح توقيع APK (`Keystore`).
+### دمج Local Dream + استيراد حزم QNN `.zip` + دمج NPU Forge
+- **Local Dream (`com.masaai.app.imagegen`):** تضمين محرك `libstable_diffusion_core.so` ومكتبات QNN (`assets/qnnlibs/*`) وMNN (`assets/cvtbase/*`) داخل الـAPK عبر GitHub Actions (مع `keepDebugSymbols` لحماية checksum مكتبات DSP).
+- **استيراد نماذج الصور بصيغة QNN `.zip`:** فك ضغط آمن (مع إزالة المجلد الخارجي المكرر تلقائياً)، كشف تلقائي للنوع (`sd15npu` / `sdxl` / `sd15cpu` / `sdxlmnn`) ومقاسات `*.patch` و`V_PRED` و`config.json`، توليد صور بـStreaming مع معاينة حية وحفظ في المعرض (`Pictures/MasaAi/`).
+- **NPU Forge (`com.masaai.app.npuforge`، MIT License):** دمج محرك التحويل الكامل (`Converter`, `ConvertService`, `CheckpointInfo`, `SdxlVae`, `SpeedLora`, `InpaintDiff`, `OldChip`) وأدوات QAIRT وقوالب الرسوم البيانية داخل الـAPK لتحويل `.safetensors` (SD 1.5 / SDXL + دمج LoRA) إلى حزم QNN `.zip` على الهاتف مباشرة، مع زر إضافة الناتج مباشرة إلى **Local Dream** وتفريغ المحركات الثقيلة تلقائياً لحفظ الذاكرة.
 
 ## ما بقي
-- [x] المرحلة 1 بالكامل (الخطوات 1–6) وبناء الـAPK على GitHub Actions (`#52982612957`).
-- [ ] التحقق اليدوي على جهاز OnePlus 12 الحقيقي (نموذجان مختلفان يردّان، الرد المقطوع يكتمل من آخر حرف، OpenCL/Hexagon fallback، السيرفر المحلي، والنسخ الاحتياطي).
-- [ ] المرحلة 2: وكيل HTML، الصلاحيات، Git محلي، الاستيراد والتصدير، والـSkills.
-- [ ] المراحل 3 و4 و5.
+- [ ] التحقق من نجاح بناء APK `MasaAi-v1.1-debug-apk` على GitHub Actions.
+- [ ] تجربة الإصلاحات الأربعة + Local Dream (QNN `.zip`) + NPU Forge على OnePlus 12.
+- [ ] المرحلة 2 (وكيل HTML) والمراحل 3 و4 و5.
 
 ## الأخطاء والملاحظات
-- تم حل خطأ `429 Too Many Requests` من Maven Central بإضافة مرآة Google Maven Central في `settings.gradle.kts`.
-- تم حل خطأ `403` (exit code 22) في فحص PR #32766 على GitHub Actions بمصادقة الطلب بـ`GITHUB_TOKEN` وإضافة بديل `git ls-remote`.
-- ما لم يُختبر على جهاز حقيقي: تشغيل المحركين على OnePlus 12 (Snapdragon 8 Gen 3 / Adreno 750 / Hexagon HTP v75)، سرعة الـbackends الفعلية، الاستكمال بعد إغلاق التطبيق قسرياً، والخدمة الأمامية تحت إدارة بطارية OxygenOS.
+- تم إضافة قواعد `keepDebugSymbols` لجميع مكتبات `libQnn*.so` و`libggml-htp-*.so` وثنائيات Local Dream وNPU Forge في `app/build.gradle.kts` حتى لا يغيّر AGP checksum مكتبات الـDSP.
+- تم التحقق من نجاح البناء المحلي (`./gradlew assembleDebug`).

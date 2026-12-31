@@ -8,8 +8,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,11 +23,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.MonitorHeart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -44,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -51,7 +57,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.masaai.app.R
 import com.masaai.app.engine.EngineRuntimeState
 import com.masaai.app.ui.chat.ChatScreen
+import com.masaai.app.ui.imagegen.LocalDreamScreen
 import com.masaai.app.ui.models.ModelsScreen
+import com.masaai.app.ui.npuforge.NpuForgeScreen
 import com.masaai.app.ui.server.LocalServerScreen
 import com.masaai.app.ui.system.SystemScreen
 import com.masaai.app.ui.theme.MasaColors
@@ -68,10 +76,15 @@ fun MasaMainApp(
     val crashLogText by viewModel.logStore.crashLogText.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
+    var imageSubTab by remember { mutableIntStateOf(0) } // 0 = Local Dream, 1 = NPU Forge
+
+    val density = LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = MasaColors.Background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             Column(
                 modifier = Modifier
@@ -130,9 +143,7 @@ fun MasaMainApp(
                                 )
                             }
                             MiniPill(
-                                text = "${telemetry.availableRamMb / 1024.0}".let {
-                                    String.format("%.1fG متاح", telemetry.availableRamMb / 1024.0)
-                                },
+                                text = String.format("%.1fG متاح", telemetry.availableRamMb / 1024.0),
                                 color = if (engineSnapshot.state == EngineRuntimeState.READY) MasaColors.Success else MasaColors.TextSecondary,
                             )
                         }
@@ -183,53 +194,64 @@ fun MasaMainApp(
             }
         },
         bottomBar = {
-            NavigationBar(
-                modifier = Modifier.navigationBarsPadding(),
-                containerColor = MasaColors.Surface,
-                contentColor = MasaColors.TextPrimary,
-            ) {
-                val navColors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = MasaColors.CyanPrimary,
-                    selectedTextColor = MasaColors.CyanPrimary,
-                    unselectedIconColor = MasaColors.TextSecondary,
-                    unselectedTextColor = MasaColors.TextSecondary,
-                    indicatorColor = MasaColors.SurfaceVariant,
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = "الشات") },
-                    label = { Text("الشات") },
-                    colors = navColors,
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Outlined.Memory, contentDescription = "النماذج") },
-                    label = { Text("النماذج") },
-                    colors = navColors,
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Outlined.Dns, contentDescription = "السيرفر") },
-                    label = { Text("السيرفر") },
-                    colors = navColors,
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
-                    icon = { Icon(Icons.Outlined.MonitorHeart, contentDescription = "النظام") },
-                    label = { Text("النظام") },
-                    colors = navColors,
-                )
+            // Hide bottom bar while soft keyboard is open so the chat text box + Send button stay right above the keyboard
+            if (!isImeVisible) {
+                NavigationBar(
+                    modifier = Modifier.navigationBarsPadding(),
+                    containerColor = MasaColors.Surface,
+                    contentColor = MasaColors.TextPrimary,
+                ) {
+                    val navColors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = MasaColors.CyanPrimary,
+                        selectedTextColor = MasaColors.CyanPrimary,
+                        unselectedIconColor = MasaColors.TextSecondary,
+                        unselectedTextColor = MasaColors.TextSecondary,
+                        indicatorColor = MasaColors.SurfaceVariant,
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        icon = { Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = "الشات") },
+                        label = { Text("الشات") },
+                        colors = navColors,
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        icon = { Icon(Icons.Outlined.Memory, contentDescription = "النماذج") },
+                        label = { Text("النماذج") },
+                        colors = navColors,
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        icon = { Icon(Icons.Outlined.Image, contentDescription = "الصور") },
+                        label = { Text("الصور") },
+                        colors = navColors,
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 3,
+                        onClick = { selectedTab = 3 },
+                        icon = { Icon(Icons.Outlined.Dns, contentDescription = "السيرفر") },
+                        label = { Text("السيرفر") },
+                        colors = navColors,
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 4,
+                        onClick = { selectedTab = 4 },
+                        icon = { Icon(Icons.Outlined.MonitorHeart, contentDescription = "النظام") },
+                        label = { Text("النظام") },
+                        colors = navColors,
+                    )
+                }
             }
         },
     ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding),
         ) {
             when (selectedTab) {
                 0 -> ChatScreen(
@@ -243,13 +265,45 @@ fun MasaMainApp(
                     engineSnapshot = engineSnapshot,
                     viewModel = viewModel,
                 )
-                2 -> LocalServerScreen(
+                2 -> Column(modifier = Modifier.fillMaxSize()) {
+                    // Clean 2-tab switcher between Local Dream and NPU Forge
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = imageSubTab == 0,
+                            onClick = { imageSubTab = 0 },
+                            label = { Text("Local Dream (توليد الصور)", fontWeight = FontWeight.SemiBold) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        FilterChip(
+                            selected = imageSubTab == 1,
+                            onClick = { imageSubTab = 1 },
+                            label = { Text("NPU Forge (تحويل QNN)", fontWeight = FontWeight.SemiBold) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (imageSubTab == 0) {
+                            LocalDreamScreen(viewModel = viewModel)
+                        } else {
+                            NpuForgeScreen(
+                                viewModel = viewModel,
+                                onSwitchToLocalDream = { imageSubTab = 0 },
+                            )
+                        }
+                    }
+                }
+                3 -> LocalServerScreen(
                     uiState = uiState,
                     serverStatus = serverStatus,
                     engineSnapshot = engineSnapshot,
                     viewModel = viewModel,
                 )
-                3 -> SystemScreen(
+                4 -> SystemScreen(
                     uiState = uiState,
                     telemetry = telemetry,
                     engineLogs = engineLogs,

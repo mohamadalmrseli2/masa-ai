@@ -67,6 +67,7 @@ data class MasaUiState(
     val estimatedContextUsedTokens: Int = 0,
     val probeResults: List<EngineProbeOutput> = emptyList(),
     val isProbingHardware: Boolean = false,
+    val localDreamImportStatus: String? = null,
 )
 
 class MasaViewModel(application: Application) : AndroidViewModel(application) {
@@ -75,6 +76,7 @@ class MasaViewModel(application: Application) : AndroidViewModel(application) {
     private val db = container.db
     private val repo = container.modelRepository
     val engine = container.engine
+    val localDreamEngine = container.localDreamEngine
     val localServer = container.localServer
     val systemMonitor = container.systemMonitor
     val logStore = container.logStore
@@ -203,10 +205,35 @@ class MasaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateModelSettings(model: ImportedModel, newSettings: ModelSettings) {
         viewModelScope.launch(Dispatchers.IO) {
+            val oldSettings = model.settings
             val updated = model.copy(settings = newSettings)
             repo.updateModel(updated)
+            engine.updateActiveModelSettings(updated)
             refreshAllFromDb()
-            showBanner("تم حفظ إعدادات ${model.name}.")
+
+            val isActive = engine.snapshot.value.activeModel?.id == model.id &&
+                engine.snapshot.value.state == EngineRuntimeState.READY
+            val needsReload = isActive && (
+                oldSettings.engineChoice != newSettings.engineChoice ||
+                    oldSettings.backendChoice != newSettings.backendChoice ||
+                    oldSettings.threads != newSettings.threads ||
+                    oldSettings.gpuLayers != newSettings.gpuLayers ||
+                    oldSettings.contextSize != newSettings.contextSize ||
+                    oldSettings.doryLoops != newSettings.doryLoops ||
+                    oldSettings.thinkingMode != newSettings.thinkingMode
+                )
+
+            if (needsReload) {
+                showBanner("تم حفظ إعدادات ${model.name} — جاري إعادة تحميل المحرك لتطبيقها...")
+                val res = engine.loadModel(updated)
+                res.onSuccess { snap ->
+                    showBanner(snap.fallbackNotice ?: "تم تطبيق الإعدادات الجديدة على ${model.name}.")
+                }.onFailure { err ->
+                    showBanner("تعذّر إعادة تحميل النموذج بالإعدادات الجديدة: ${err.message}", isError = true)
+                }
+            } else {
+                showBanner("تم حفظ إعدادات ${model.name}.")
+            }
         }
     }
 
@@ -235,6 +262,7 @@ class MasaViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(pendingRamWarning = null) }
 
         viewModelScope.launch {
+            localDreamEngine.stopBackend()
             MasaEngineService.start(app)
             val result = engine.loadModel(model)
             result.onSuccess { snap ->
@@ -443,8 +471,8 @@ class MasaViewModel(application: Application) : AndroidViewModel(application) {
                 val att = repo.importAttachment(uri)
                 _uiState.update { it.copy(pendingAttachments = it.pendingAttachments + att) }
                 val activeModel = engine.snapshot.value.activeModel
-                if (att.isImage && activeModel != null && !activeModel.effectiveCapabilities.supportsVision) {
-                    showBanner("تم إرفاق الصورة، لكن النموذج الحالي لا يحتوي على ملف mmproj للرؤية.", isError = true)
+                if (att.isImage && activeModel != null && !activeModel.hasLinkedMmproj) {
+                    showBanner("تم إرفاق الصورة، لكن يجب ربط ملف mmproj للنموذج أولاً من تبويب (النماذج) لتفعيل تحليل الصور.", isError = true)
                 }
             } catch (t: Throwable) {
                 showBanner("تعذّر إرفاق الملف: ${t.message}", isError = true)
@@ -738,7 +766,7 @@ class MasaViewModel(application: Application) : AndroidViewModel(application) {
                         partialThinking = currentMsg.thinkingContent,
                         partialContent = currentMsg.content,
                         settings = settings,
-                        visionEnabled = model.effectiveCapabilities.supportsVision,
+                        visionEnabled = model.hasLinkedMmproj,
                         onChunk = onChunk,
                     )
                 } else {
@@ -746,7 +774,7 @@ class MasaViewModel(application: Application) : AndroidViewModel(application) {
                         turns = turnsBefore,
                         systemPrompt = effectiveSystemPrompt,
                         settings = settings,
-                        visionEnabled = model.effectiveCapabilities.supportsVision,
+                        visionEnabled = model.hasLinkedMmproj,
                         onChunk = onChunk,
                     )
                 }
@@ -1044,6 +1072,103 @@ class MasaViewModel(application: Application) : AndroidViewModel(application) {
             )
             engine.detectDevices()
             _uiState.update { it.copy(isProbingHardware = false, probeResults = results) }
+        }
+    }
+
+    // =========================================================
+    // Local Dream (QNN Image Generation) & NPU Forge Integration
+    // =========================================================
+
+    fun importLocalDreamQnnZip(uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(localDreamImportStatus = "جاري فحص وفك ضغط حزمة QNN ZIP...") }
+            val res = localDreamEngine.importQnnZip(uri) { msg ->
+                _uiState.update { it.copy(localDreamImportStatus = msg) }
+            }
+            _uiState.update { it.copy(localDreamImportStatus = null) }
+            res.onSuccess { model ->
+                showBanner("تم استيراد نموذج الصور: ${model.name} (${model.backend.labelAr})")
+            }.onFailure { err ->
+                showBanner("فشل استيراد حزمة QNN ZIP: ${err.message}", isError = true)
+            }
+        }
+    }
+
+    fun importLocalDreamZipFromPath(
+        file: java.io.File,
+        displayName: String,
+        onImported: () -> Unit,
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(localDreamImportStatus = "جاري إضافة $displayName إلى Local Dream...") }
+            val res = localDreamEngine.importLocalZipFile(file, displayName) { msg ->
+                _uiState.update { it.copy(localDreamImportStatus = msg) }
+            }
+            _uiState.update { it.copy(localDreamImportStatus = null) }
+            res.onSuccess { model ->
+                showBanner("تمت إضافة ${model.name} إلى Local Dream وهو جاهز لتوليد الصور!")
+                onImported()
+            }.onFailure { err ->
+                showBanner("فشل استيراد الناتج إلى Local Dream: ${err.message}", isError = true)
+            }
+        }
+    }
+
+    fun generateLocalDreamImage(
+        model: com.masaai.app.imagegen.ImageModelEntry,
+        params: com.masaai.app.imagegen.ImageGenParams,
+    ) {
+        viewModelScope.launch {
+            val res = localDreamEngine.generateImage(model, params)
+            res.onSuccess { rec ->
+                showBanner("تم توليد الصورة (${rec.width}×${rec.height}) في ${String.format("%.1fs", rec.durationMs / 1000.0)}.")
+            }.onFailure { err ->
+                showBanner("فشل توليد الصورة: ${err.message}", isError = true)
+            }
+        }
+    }
+
+    fun abortLocalDreamGeneration() {
+        localDreamEngine.abortGeneration()
+    }
+
+    fun stopLocalDreamBackend() {
+        viewModelScope.launch {
+            localDreamEngine.stopBackend()
+            showBanner("تم تفريغ نموذج الصور من الذاكرة.")
+        }
+    }
+
+    fun deleteLocalDreamModel(model: com.masaai.app.imagegen.ImageModelEntry) {
+        viewModelScope.launch {
+            localDreamEngine.deleteModel(model)
+            showBanner("تم حذف نموذج الصور: ${model.name}")
+        }
+    }
+
+    fun saveGeneratedImageToGallery(record: com.masaai.app.imagegen.GeneratedImageRecord) {
+        viewModelScope.launch {
+            val res = localDreamEngine.saveToDeviceGallery(record)
+            res.onSuccess { name ->
+                showBanner("تم حفظ الصورة في المعرض: Pictures/MasaAi/$name")
+            }.onFailure { err ->
+                showBanner("فشل حفظ الصورة في المعرض: ${err.message}", isError = true)
+            }
+        }
+    }
+
+    fun deleteGeneratedImage(record: com.masaai.app.imagegen.GeneratedImageRecord) {
+        viewModelScope.launch {
+            localDreamEngine.deleteGalleryImage(record)
+        }
+    }
+
+    fun unloadAllHeavyEnginesForNpuForge(onReady: () -> Unit) {
+        viewModelScope.launch {
+            saveActivePromptCache()
+            engine.unloadModel()
+            localDreamEngine.stopBackend()
+            onReady()
         }
     }
 }

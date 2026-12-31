@@ -12,8 +12,17 @@ captures/
 *.keystore
 *.jks
 
-# Built native engine binaries (compiled in CI / local build script, not committed)
+# Built native engine binaries & CI-staged QNN/template assets (not committed)
 app/src/main/jniLibs/arm64-v8a/*.so
+app/src/main/assets/qnnlibs/
+app/src/main/assets/cvtbase/
+app/src/main/assets/components_sd15/
+app/src/main/assets/components_sdxl/
+app/src/main/assets/template/
+app/src/main/assets/template_inpaint/
+app/src/main/assets/template_sdxl/
+app/src/main/assets/template_sdxl_swap/
+app/src/main/assets/template_swap/
 engine-build/
 
 # OS
