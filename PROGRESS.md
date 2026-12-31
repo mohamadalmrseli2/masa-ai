@@ -1,7 +1,7 @@
 # سجل التقدم — Masa Ai
 
 ## المرحلة الحالية
-**المرحلة 1 كاملة (الخطوات 1 إلى 6) — جاري التحقق من البناء المحلي وبناء GitHub Actions**
+**المرحلة 1 مكتملة (الخطوات 1 إلى 6) — نجح بناء الـAPK على GitHub Actions**
 
 ---
 
@@ -9,10 +9,10 @@
 ### الخطوة (1): المحركان وبنية المشروع وGitHub Actions
 - إنشاء مستودع `mohamadalmrseli2/masa-ai` ونسخ المواصفات إلى `SPEC.md`.
 - تهيئة تطبيق **Masa Ai** بـKotlin + Jetpack Compose، عربي RTL، ثيم داكن، مع أيقونة التطبيق المرفقة (`ic_launcher`, `ic_launcher_round`, `ic_launcher_foreground`, `masa_ai_logo`).
-- بناء محركي `llama-server` لمعمارية `arm64-v8a` داخل `.github/workflows/build-apk.yml` مع Caching:
+- بناء محركي `llama-server` لمعمارية `arm64-v8a` داخل `.github/workflows/build-apk.yml` مع Caching ومصادقة `GITHUB_TOKEN`:
   - `llama.cpp` الرسمي (`libmasa_llama_official.so` + `libggml-cpu.so` + `libggml-opencl.so` + `libadreno-opencl-kernels.so` + `libggml-hexagon.so` + `libggml-htp-v73/75/79/81/85.so` + `libmtmd.so`).
   - فرع Dory (`PR #32766`، `libmasa_llama_dory.so` ثابت للـCPU دون تعارض مكتبات، مع فحص تلقائي لإلغائه عند اندماج الـPR).
-- نجاح بناء الخطوة 1 على GitHub Actions (التشغيل `#52976479368`).
+- نجاح بناء الـAPK النهائي للمرحلة 1 على GitHub Actions (التشغيل [#52982612957](https://github.com/mohamadalmrseli2/masa-ai/actions/runs/52982612957)) ورفع الـArtifact باسم `MasaAi-phase1-debug-apk` (`MasaAi-phase1-debug.apk`).
 
 ### الخطوة (2): تشغيل المحرك الموحّد وإدارة النماذج
 - واجهة محرك موحّدة (`LlmEngine`) وتنفيذها عبر `LlamaServerEngine` (عملية منفصلة داخلية، محرك ثقيل واحد ونموذج واحد فقط في الذاكرة).
@@ -38,9 +38,12 @@
 - نسخ احتياطي واستعادة بصيغة ZIP يشمل المحادثات والإعدادات والمفتاح المحلي ونتائج Benchmark ومفتاح توقيع APK (`Keystore`).
 
 ## ما بقي
-- [ ] التحقق من نجاح بناء APK النهائي للمرحلة 1 محلياً وعلى GitHub Actions.
-- [ ] التحقق على جهاز OnePlus 12 حقيقي من شرط نجاح المرحلة 1 (نموذجان مختلفان يردّان، والرد المقطوع يكتمل من آخر حرف).
-- [ ] المراحل 2 إلى 5 (غير مطلوبة في هذه المرحلة).
+- [x] المرحلة 1 بالكامل (الخطوات 1–6) وبناء الـAPK على GitHub Actions (`#52982612957`).
+- [ ] التحقق اليدوي على جهاز OnePlus 12 الحقيقي (نموذجان مختلفان يردّان، الرد المقطوع يكتمل من آخر حرف، OpenCL/Hexagon fallback، السيرفر المحلي، والنسخ الاحتياطي).
+- [ ] المرحلة 2: وكيل HTML، الصلاحيات، Git محلي، الاستيراد والتصدير، والـSkills.
+- [ ] المراحل 3 و4 و5.
 
 ## الأخطاء والملاحظات
-- لا توجد أخطاء مسجلة حالياً؛ بانتظار نتيجة البناء المحلي ثم GitHub Actions.
+- تم حل خطأ `429 Too Many Requests` من Maven Central بإضافة مرآة Google Maven Central في `settings.gradle.kts`.
+- تم حل خطأ `403` (exit code 22) في فحص PR #32766 على GitHub Actions بمصادقة الطلب بـ`GITHUB_TOKEN` وإضافة بديل `git ls-remote`.
+- ما لم يُختبر على جهاز حقيقي: تشغيل المحركين على OnePlus 12 (Snapdragon 8 Gen 3 / Adreno 750 / Hexagon HTP v75)، سرعة الـbackends الفعلية، الاستكمال بعد إغلاق التطبيق قسرياً، والخدمة الأمامية تحت إدارة بطارية OxygenOS.
