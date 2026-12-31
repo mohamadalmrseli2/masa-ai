@@ -1,0 +1,283 @@
+name: Build Masa Ai APK & Embedded Engines
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      rebuild_engines:
+        description: "Force rebuild of native llama.cpp engines (bypass cache)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-official-engine:
+    name: Build Official llama.cpp (CPU + OpenCL + Hexagon)
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.meta.outputs.sha }}
+      cache_key: ${{ steps.meta.outputs.cache_key }}
+    steps:
+      - name: Resolve latest official llama.cpp commit
+        id: meta
+        run: |
+          SHA=$(git ls-remote https://github.com/ggml-org/llama.cpp.git refs/heads/master | awk '{print $1}')
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          SALT="${{ inputs.rebuild_engines == true && github.run_id || 'v1' }}"
+          echo "cache_key=llama-official-android-arm64-${SHA}-${SALT}" >> "$GITHUB_OUTPUT"
+          echo "Official llama.cpp master SHA: ${SHA}"
+
+      - name: Restore cached official engine binaries
+        id: cache-official
+        uses: actions/cache@v4
+        with:
+          path: engine-out/official
+          key: ${{ steps.meta.outputs.cache_key }}
+
+      - name: Build official llama-server + Snapdragon backends (arm64-v8a)
+        if: steps.cache-official.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p engine-build/official engine-out/official
+          git clone --depth 1 https://github.com/ggml-org/llama.cpp.git engine-build/official/src
+          cd engine-build/official/src
+          git fetch --depth 1 origin "${{ steps.meta.outputs.sha }}"
+          git checkout FETCH_HEAD
+
+          IMAGE=$(python3 ggml/src/ggml-hexagon/toolchain.py image --target android)
+          echo "Using Snapdragon Android toolchain container: ${IMAGE}"
+          cp docs/backend/snapdragon/CMakeUserPresets.json .
+
+          OUT_DIR="$(cd ../../../engine-out/official && pwd)"
+
+          docker run --rm \
+            --platform linux/amd64 \
+            -u "$(id -u):$(id -g)" \
+            -v "$PWD:/workspace" \
+            -v "${OUT_DIR}:/out" \
+            -w /workspace \
+            "${IMAGE}" \
+            bash -euo pipefail -c '
+              cmake --preset arm64-android-snapdragon-release \
+                -DCMAKE_PLATFORM_NO_VERSIONED_SONAME=ON \
+                -DANDROID_STL=c++_shared \
+                -DGGML_BACKEND_DL=ON \
+                -DLLAMA_BUILD_TESTS=OFF \
+                -DLLAMA_BUILD_EXAMPLES=OFF \
+                -DLLAMA_BUILD_TOOLS=ON \
+                -DLLAMA_BUILD_SERVER=ON \
+                -B /workspace/build-official
+
+              cmake --build /workspace/build-official \
+                --target llama-server ggml-cpu ggml-opencl ggml-hexagon htp-v73 htp-v75 htp-v79 htp-v81 htp-v85 \
+                -j "$(nproc)"
+
+              STRIP="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+              READELF="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+
+              cp -L /workspace/build-official/bin/llama-server /out/libmasa_llama_official.so
+
+              # Copy all built .so libraries (llama, mtmd, ggml, backends, adreno bin kernels, hexagon htp skels)
+              find /workspace/build-official -maxdepth 4 -type f -name "lib*.so" \
+                ! -path "*/CMakeFiles/*" \
+                -exec cp -L {} /out/ \;
+
+              # Copy NDK libc++_shared.so required by c++_shared STL
+              cp -L "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" /out/
+
+              # Strip ARM64 ELF binaries (skip Hexagon DSP ELF skels libggml-htp-*.so)
+              for f in /out/*.so; do
+                base="$(basename "$f")"
+                if [[ "$base" == libggml-htp-*.so ]]; then
+                  continue
+                fi
+                "$STRIP" --strip-unneeded "$f" || true
+              done
+
+              echo "=== Official engine staged libraries ==="
+              ls -lh /out/
+
+              echo "=== DT_NEEDED for libmasa_llama_official.so ==="
+              "$READELF" -d /out/libmasa_llama_official.so | grep -E "NEEDED|RUNPATH|RPATH" || true
+
+              # Fail fast if any versioned SONAME (.so.N) leaked into DT_NEEDED
+              if "$READELF" -d /out/libmasa_llama_official.so | grep -E "NEEDED.*\\.so\\.[0-9]"; then
+                echo "ERROR: Versioned SONAME found in DT_NEEDED (Android jniLibs only supports .so)"
+                exit 1
+              fi
+            '
+
+      - name: Upload official engine artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-official-arm64
+          path: engine-out/official/*.so
+          retention-days: 1
+
+  build-dory-engine:
+    name: Build Dory llama.cpp PR #32766 (CPU)
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.meta.outputs.sha }}
+      mode: ${{ steps.meta.outputs.mode }}
+    steps:
+      - name: Check llama.cpp PR #32766 status and commit
+        id: meta
+        run: |
+          set -euo pipefail
+          PR_JSON=$(curl -fsSL https://api.github.com/repos/ggml-org/llama.cpp/pulls/32766)
+          MERGED=$(echo "$PR_JSON" | jq -r '.merged')
+          HEAD_SHA=$(echo "$PR_JSON" | jq -r '.head.sha')
+          echo "sha=${HEAD_SHA}" >> "$GITHUB_OUTPUT"
+          if [ "$MERGED" = "true" ]; then
+            echo "mode=merged-in-official" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=pr-32766" >> "$GITHUB_OUTPUT"
+          fi
+          SALT="${{ inputs.rebuild_engines == true && github.run_id || 'v1' }}"
+          echo "cache_key=llama-dory-pr32766-android-arm64-${HEAD_SHA}-${SALT}" >> "$GITHUB_OUTPUT"
+          echo "PR #32766 merged=${MERGED}, head_sha=${HEAD_SHA}"
+
+      - name: Restore cached Dory engine binary
+        id: cache-dory
+        if: steps.meta.outputs.mode == 'pr-32766'
+        uses: actions/cache@v4
+        with:
+          path: engine-out/dory
+          key: ${{ steps.meta.outputs.cache_key }}
+
+      - name: Build Dory llama-server static CPU binary (arm64-v8a)
+        if: steps.meta.outputs.mode == 'pr-32766' && steps.cache-dory.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p engine-build/dory engine-out/dory
+          git init engine-build/dory/src
+          cd engine-build/dory/src
+          git remote add origin https://github.com/ggml-org/llama.cpp.git
+          git fetch --depth 1 origin pull/32766/head
+          git checkout FETCH_HEAD
+
+          # Reuse Snapdragon Android container for consistent Android NDK r29 + CMake + Ninja
+          IMAGE=$(python3 ggml/src/ggml-hexagon/toolchain.py image --target android 2>/dev/null || echo "ghcr.io/snapdragon-toolchain/arm64-android:v0.8")
+          echo "Using container for Dory NDK build: ${IMAGE}"
+
+          OUT_DIR="$(cd ../../../engine-out/dory && pwd)"
+
+          docker run --rm \
+            --platform linux/amd64 \
+            -u "$(id -u):$(id -g)" \
+            -v "$PWD:/workspace" \
+            -v "${OUT_DIR}:/out" \
+            -w /workspace \
+            "${IMAGE}" \
+            bash -euo pipefail -c '
+              cmake -G Ninja \
+                -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake" \
+                -DANDROID_ABI=arm64-v8a \
+                -DANDROID_PLATFORM=android-34 \
+                -DANDROID_STL=c++_static \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DBUILD_SHARED_LIBS=OFF \
+                -DGGML_NATIVE=OFF \
+                -DGGML_OPENMP=OFF \
+                -DGGML_LLAMAFILE=OFF \
+                -DGGML_OPENCL=OFF \
+                -DGGML_HEXAGON=OFF \
+                -DLLAMA_OPENSSL=OFF \
+                -DLLAMA_BUILD_TESTS=OFF \
+                -DLLAMA_BUILD_EXAMPLES=OFF \
+                -DLLAMA_BUILD_TOOLS=ON \
+                -DLLAMA_BUILD_SERVER=ON \
+                -DCMAKE_C_FLAGS="-march=armv8.7a+fp16+dotprod+i8mm -D_GNU_SOURCE" \
+                -DCMAKE_CXX_FLAGS="-march=armv8.7a+fp16+dotprod+i8mm -D_GNU_SOURCE" \
+                -B /workspace/build-dory
+
+              cmake --build /workspace/build-dory --target llama-server -j "$(nproc)"
+
+              STRIP="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+              READELF="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+
+              cp -L /workspace/build-dory/bin/llama-server /out/libmasa_llama_dory.so
+              "$STRIP" --strip-unneeded /out/libmasa_llama_dory.so || true
+
+              echo "=== Dory engine staged binary ==="
+              ls -lh /out/
+              echo "=== DT_NEEDED for libmasa_llama_dory.so ==="
+              "$READELF" -d /out/libmasa_llama_dory.so | grep -E "NEEDED" || true
+            '
+
+      - name: Upload Dory engine artifact
+        if: steps.meta.outputs.mode == 'pr-32766'
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-dory-arm64
+          path: engine-out/dory/*.so
+          retention-days: 1
+
+  build-apk:
+    name: Assemble Masa Ai APK (arm64-v8a)
+    runs-on: ubuntu-latest
+    needs: [ build-official-engine, build-dory-engine ]
+    steps:
+      - name: Checkout Masa Ai repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Download official engine libraries
+        uses: actions/download-artifact@v4
+        with:
+          name: engine-official-arm64
+          path: app/src/main/jniLibs/arm64-v8a
+
+      - name: Download Dory engine binary
+        if: needs.build-dory-engine.outputs.mode == 'pr-32766'
+        uses: actions/download-artifact@v4
+        with:
+          name: engine-dory-arm64
+          path: app/src/main/jniLibs/arm64-v8a
+
+      - name: Verify staged jniLibs
+        run: |
+          set -euo pipefail
+          ls -lh app/src/main/jniLibs/arm64-v8a/
+          test -f app/src/main/jniLibs/arm64-v8a/libmasa_llama_official.so
+          if [ "${{ needs.build-dory-engine.outputs.mode }}" = "pr-32766" ]; then
+            test -f app/src/main/jniLibs/arm64-v8a/libmasa_llama_dory.so
+          fi
+
+      - name: Build Debug APK
+        env:
+          LLAMA_OFFICIAL_SHA: ${{ needs.build-official-engine.outputs.sha }}
+          LLAMA_DORY_SHA: ${{ needs.build-dory-engine.outputs.sha }}
+          LLAMA_DORY_MODE: ${{ needs.build-dory-engine.outputs.mode }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --stacktrace
+
+      - name: Verify APK contains embedded engines
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          ls -lh "$APK"
+          unzip -l "$APK" | grep "lib/arm64-v8a/"
+          cp "$APK" MasaAi-step1-debug.apk
+
+      - name: Upload Masa Ai APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MasaAi-debug-apk
+          path: MasaAi-step1-debug.apk
+          retention-days: 30
