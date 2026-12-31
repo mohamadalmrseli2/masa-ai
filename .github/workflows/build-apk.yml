@@ -128,11 +128,19 @@ jobs:
     steps:
       - name: Check llama.cpp PR #32766 status and commit
         id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          PR_JSON=$(curl -fsSL https://api.github.com/repos/ggml-org/llama.cpp/pulls/32766)
-          MERGED=$(echo "$PR_JSON" | jq -r '.merged')
-          HEAD_SHA=$(echo "$PR_JSON" | jq -r '.head.sha')
+          MERGED="false"
+          HEAD_SHA=""
+          if PR_JSON=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" https://api.github.com/repos/ggml-org/llama.cpp/pulls/32766); then
+            MERGED=$(echo "$PR_JSON" | jq -r '.merged')
+            HEAD_SHA=$(echo "$PR_JSON" | jq -r '.head.sha')
+          else
+            echo "Warning: GitHub API check failed; falling back to git ls-remote for PR #32766"
+            HEAD_SHA=$(git ls-remote https://github.com/ggml-org/llama.cpp.git refs/pull/32766/head | awk '{print $1}')
+          fi
           echo "sha=${HEAD_SHA}" >> "$GITHUB_OUTPUT"
           if [ "$MERGED" = "true" ]; then
             echo "mode=merged-in-official" >> "$GITHUB_OUTPUT"
