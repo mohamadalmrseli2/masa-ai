@@ -489,25 +489,26 @@ class ConvertService : Service() {
                     if (model.isSdxl && OldChip.sdxlNeedsNewerChip(socModelCompat())) {
                         throw Converter.Failure(getString(R.string.sdxl_chip_too_old, socModelCompat()))
                     }
+                    // Clean stale temporary work/cache files before measuring storage or importing multi-GB checkpoints
                     work.deleteRecursively()
+                    noBackupFilesDir.listFiles()?.forEach { f ->
+                        if (f.isDirectory && f.name.startsWith("work")) f.deleteRecursively()
+                    }
+                    cacheDir.listFiles()?.forEach { f ->
+                        if (f.name != "opencl-cache") f.deleteRecursively()
+                    }
                     work.mkdirs()
-                    diagnostic.record("Conversion workspace: ${work.absolutePath}")
+                    diagnostic.record("Conversion workspace: ${work.absolutePath} (free=${work.usableSpace / 1_000_000} MB)")
+                    val needSdxlVaeBuild = model.isSdxl && !SdxlVae.isReady(this@ConvertService, target)
                     steps = (if (model.isSdxl) 6 else 10) + loraSpecs.size +
                         (if (inpaintDiff || swapInpaint) 1 else 0) +
                         (if (target != null && !OldChip.isReady(this@ConvertService)) 1 else 0) +
+                        (if (needSdxlVaeBuild) SdxlVae.BUILD_STEPS else 0) +
                         variants.count
                     diagnostic.record("Extra sizes=${extraSizes.joinToString(",").ifEmpty { "none" }} longPrompt=$longPrompt")
                     step = 0
 
-                    step++
-                    post(getString(R.string.stage_import))
-                    requireRoomFor(uri, work, diagnostic)
-                    val ckpt = Converter.importFile(this@ConvertService, uri, File(work, "ckpt.safetensors")) { bytes ->
-                        post(getString(R.string.stage_import), "${bytes / 1_000_000} MB")
-                    }
-
-                    step++
-                    post(getString(R.string.stage_validate))
+                    // Validate target and swap constraints before downloading/copying large files
                     if (targetId != null) {
                         val offered = OldChip.offered(this@ConvertService)
                         when {
@@ -524,9 +525,6 @@ class ConvertService : Service() {
                         }
                     }
                     if (model == CheckpointInfo.Model.SD15_SWAP && loraSpecs.isNotEmpty()) {
-                        // Baking is the v1 route; Swap takes its LoRAs per render. Their text-encoder
-                        // half is not baked into the CLIP either: it would act on every render, with
-                        // or without that LoRA chosen (docs/LIMITS.md, LoRA behavior).
                         throw Converter.Failure(
                             "SD1.5 Swap does not bake LoRAs in; choose them per render in the generating app.",
                         )
@@ -536,6 +534,36 @@ class ConvertService : Service() {
                             "SDXL Swap does not bake LoRAs in; they will be chosen per render in the generating app.",
                         )
                     }
+
+                    if (target != null && !OldChip.isReady(this@ConvertService)) {
+                        step++
+                        post(getString(R.string.stage_oldchip_download))
+                        OldChip.ensure(this@ConvertService) {
+                            post(getString(R.string.stage_oldchip_download), it)
+                        }
+                        diagnostic.record("Older-chip tools installed: ${OldChip.bundleKey}")
+                    }
+
+                    // Build SDXL VAE BEFORE copying the ~6.5 GB checkpoint into work/, saving ~8 GB of free storage
+                    // for the vae_decoder compiler heap temporary files!
+                    if (model.isSdxl) {
+                        SdxlVae.ensure(
+                            this@ConvertService, work, diagnostic,
+                            onStep = { step++; post(vaeStageName(it)) },
+                            onDetail = { s, line -> logLine(vaeStageName(s), line) },
+                            target = target,
+                        )
+                    }
+
+                    step++
+                    post(getString(R.string.stage_import))
+                    requireRoomFor(uri, work, diagnostic)
+                    val ckpt = Converter.importFile(this@ConvertService, uri, File(work, "ckpt.safetensors")) { bytes ->
+                        post(getString(R.string.stage_import), "${bytes / 1_000_000} MB")
+                    }
+
+                    step++
+                    post(getString(R.string.stage_validate))
                     val checkpointReport = CheckpointInfo.validate(
                         this@ConvertService, ckpt,
                         when {
@@ -582,15 +610,6 @@ class ConvertService : Service() {
 
                     val componentFiles = File(work, "components").apply { mkdirs() }
 
-                    if (target != null && !OldChip.isReady(this@ConvertService)) {
-                        step++
-                        post(getString(R.string.stage_oldchip_download))
-                        OldChip.ensure(this@ConvertService) {
-                            post(getString(R.string.stage_oldchip_download), it)
-                        }
-                        diagnostic.record("Older-chip tools installed: ${OldChip.bundleKey}")
-                    }
-
                     step++
                     post(getString(R.string.stage_clip))
                     // Text-encoder LoRA modules are merged here; UNet modules at the weight stage.
@@ -601,15 +620,7 @@ class ConvertService : Service() {
                         logLine(getString(R.string.stage_clip), it)
                     }
                     if (model.isSdxl) {
-                        // Built once on this phone for its own arch (or once per older-chip target),
-                        // then reused (SdxlVae).
-                        if (!SdxlVae.isReady(this@ConvertService, target)) steps += SdxlVae.BUILD_STEPS
-                        SdxlVae.ensure(
-                            this@ConvertService, work, diagnostic,
-                            onStep = { step++; post(vaeStageName(it)) },
-                            onDetail = { s, line -> logLine(vaeStageName(s), line) },
-                            target = target,
-                        )
+                        // Already built & cached before stageImport so vae_decoder had maximum free storage
                         for (name in SdxlVae.FILES) {
                             File(SdxlVae.dir(this@ConvertService, target), name)
                                 .copyTo(File(componentFiles, name), overwrite = true)

@@ -161,7 +161,7 @@ fun LocalServerScreen(
                         onClick = { viewModel.toggleLocalServer(!serverStatus.running, portNum) },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (serverStatus.running) MasaColors.Error else MasaColors.CyanPrimary,
-                            contentColor = if (serverStatus.running) Color.White else Color(0xFF041724),
+                            contentColor = if (serverStatus.running) Color.White else MasaColors.OnPrimary,
                         ),
                     ) {
                         Text(if (serverStatus.running) "إيقاف" else "تشغيل", fontWeight = FontWeight.Bold)

@@ -126,50 +126,65 @@ class LocalDreamEngine(
             onStatus("جاري فك ضغط حزمة QNN ZIP: $rawName ...")
             try {
                 var extractedFiles = 0
+                val extractedNames = mutableListOf<String>()
                 context.contentResolver.openInputStream(uri)?.use { rawIn ->
                     ZipInputStream(BufferedInputStream(rawIn, 256 * 1024)).use { zis ->
                         val buffer = ByteArray(128 * 1024)
                         while (true) {
                             val entry = zis.nextEntry ?: break
-                            val name = entry.name.replace('\\', '/').trimStart('/')
-                            if (name.isEmpty() || name.contains("..") || name.startsWith("__MACOSX")) {
+                            val normalized = entry.name.replace('\\', '/').trimStart('/')
+                            if (entry.isDirectory ||
+                                normalized.isEmpty() ||
+                                normalized.contains("..") ||
+                                normalized.startsWith("__MACOSX") ||
+                                normalized.contains("/__MACOSX/")
+                            ) {
                                 zis.closeEntry()
                                 continue
                             }
-                            val outFile = File(targetDir, name)
-                            if (entry.isDirectory) {
-                                outFile.mkdirs()
-                            } else {
-                                outFile.parentFile?.mkdirs()
-                                FileOutputStream(outFile).use { fos ->
-                                    while (true) {
-                                        val n = zis.read(buffer)
-                                        if (n <= 0) break
-                                        fos.write(buffer, 0, n)
-                                    }
+                            // Match xororz/local-dream extractNpuModel(): flatten all files into targetDir
+                            val baseName = normalized.substringAfterLast('/')
+                            if (baseName.isEmpty() || baseName.startsWith(".") || baseName.equals("Thumbs.db", true)) {
+                                zis.closeEntry()
+                                continue
+                            }
+                            val outFile = File(targetDir, baseName)
+                            FileOutputStream(outFile).use { fos ->
+                                while (true) {
+                                    val n = zis.read(buffer)
+                                    if (n <= 0) break
+                                    fos.write(buffer, 0, n)
                                 }
-                                extractedFiles++
-                                if (extractedFiles % 5 == 0) {
-                                    onStatus("تم استخراج $extractedFiles ملفاً من $rawName ...")
-                                }
+                            }
+                            extractedFiles++
+                            if (extractedNames.size < 12) extractedNames.add(baseName)
+                            if (extractedFiles % 5 == 0) {
+                                onStatus("تم استخراج $extractedFiles ملفاً من $rawName ...")
                             }
                             zis.closeEntry()
                         }
                     }
                 } ?: throw IllegalStateException("تعذّر فتح ملف ZIP المختار")
 
-                // Unwrap single nested folder if the ZIP wrapped everything inside one subfolder
-                flattenSingleSubdirectory(targetDir)
+                if (extractedFiles == 0) {
+                    throw IllegalStateException("ملف ZIP فارغ أو غير صالح.")
+                }
+
+                // Write Local Dream npucustom marker if it contains QNN binaries
+                val hasBin = targetDir.listFiles().orEmpty().any { it.isFile && it.name.endsWith(".bin", true) }
+                if (hasBin) {
+                    runCatching { File(targetDir, "npucustom").createNewFile() }
+                }
 
                 val entry = scanModelDirectory(targetDir, preferredName = rawName)
                     ?: throw IllegalStateException(
-                        "لم يتم العثور على ملفات نموذج QNN أو MNN صالحة (مثل unet.bin أو unet.mnn) داخل ملف ZIP.",
+                        "لم يتم العثور على ملفات نموذج QNN (.bin) أو MNN (.mnn) داخل ZIP. الملفات المستخرجة: ${extractedNames.joinToString(", ")}",
                     )
 
                 // Save display name metadata
                 File(targetDir, ".masa_model_name").writeText(entry.name)
                 refreshModels()
-                logStore.log("LOCAL_DREAM", "تم استيراد نموذج الصور ${entry.name} (${entry.backend.labelAr})")
+                logStore.log("LOCAL_DREAM", "تم استيراد نموذج الصور ${entry.name} (${entry.backend.labelAr}, $extractedFiles ملفاً)")
                 entry
             } catch (t: Throwable) {
                 runCatching { targetDir.deleteRecursively() }
@@ -254,9 +269,12 @@ class LocalDreamEngine(
                     FileOutputStream(dst).use { output -> input.copyTo(output) }
                 }
             }
-            dst.setReadable(true, true)
-            dst.setExecutable(true, true)
+            // FastRPC DSP runs outside the app UID and needs world-readable + executable permissions
+            dst.setReadable(true, false)
+            dst.setExecutable(true, false)
         }
+        qnnRuntimeDir.setReadable(true, false)
+        qnnRuntimeDir.setExecutable(true, false)
         runCatching { stampFile.writeText(targetStamp) }
         return qnnRuntimeDir
     }
@@ -314,7 +332,10 @@ class LocalDreamEngine(
             if (model.useVPred || File(modelDir, "V_PRED").exists()) {
                 cmd += "--use_v_pred"
             }
-            if ((model.backend == ImageModelBackend.SDXL_NPU || model.backend == ImageModelBackend.SDXL_CPU) && lowRam) {
+            if ((model.backend == ImageModelBackend.SDXL_NPU ||
+                    model.backend == ImageModelBackend.SDXL_CPU ||
+                    model.backend == ImageModelBackend.ANIMA_NPU) && lowRam
+            ) {
                 cmd += "--lowram"
             }
 
@@ -621,19 +642,35 @@ class LocalDreamEngine(
     }
 
     private fun scanModelDirectory(dir: File, preferredName: String? = null): ImageModelEntry? {
-        val hasUnetBin = File(dir, "unet.bin").exists() || File(dir, "unet").isDirectory
-        val hasUnetMnn = File(dir, "unet.mnn").exists()
-        val hasClip2 = File(dir, "clip_2.mnn").exists() || File(dir, "clip_2.bin").exists()
+        val files = dir.listFiles().orEmpty().filter { it.isFile }
+        if (files.isEmpty()) return null
+
+        val hasAnimaMarker = File(dir, "ANIMA").exists()
+        val hasSdxlMarker = File(dir, "SDXL").exists() ||
+            File(dir, "clip_2.mnn").exists() ||
+            File(dir, "clip_2.bin").exists() ||
+            File(dir, "text_encoder_2.mnn").exists() ||
+            File(dir, "text_encoder_2.bin").exists() ||
+            (File(dir, "swap_features.json").isFile &&
+                runCatching { File(dir, "swap_features.json").readText().contains("sdxl", ignoreCase = true) }.getOrDefault(false))
+
+        val hasUnetMnn = files.any { it.name.equals("unet.mnn", ignoreCase = true) }
+        val hasAnyBin = files.any { it.name.endsWith(".bin", ignoreCase = true) }
+        val hasAnyMnn = files.any { it.name.endsWith(".mnn", ignoreCase = true) }
 
         val backend = when {
-            hasClip2 && hasUnetBin -> ImageModelBackend.SDXL_NPU
-            hasClip2 && hasUnetMnn -> ImageModelBackend.SDXL_CPU
-            hasUnetBin -> ImageModelBackend.SD15_NPU
-            hasUnetMnn -> ImageModelBackend.SD15_CPU
+            hasAnimaMarker -> ImageModelBackend.ANIMA_NPU
+            hasSdxlMarker && !hasUnetMnn -> ImageModelBackend.SDXL_NPU
+            hasSdxlMarker && hasUnetMnn -> ImageModelBackend.SDXL_CPU
+            hasAnyBin -> ImageModelBackend.SD15_NPU
+            hasAnyMnn -> ImageModelBackend.SD15_CPU
             else -> return null
         }
 
-        val defaultSize = if (backend == ImageModelBackend.SDXL_NPU || backend == ImageModelBackend.SDXL_CPU) 1024 else 512
+        val defaultSize = if (backend == ImageModelBackend.SDXL_NPU ||
+            backend == ImageModelBackend.SDXL_CPU ||
+            backend == ImageModelBackend.ANIMA_NPU
+        ) 1024 else 512
         val resolutions = mutableListOf(ImageResolution(defaultSize, defaultSize))
 
         if (backend == ImageModelBackend.SD15_NPU) {
@@ -651,7 +688,7 @@ class LocalDreamEngine(
                     if (w != null && h != null && w > 0 && h > 0) resolutions += ImageResolution(w, h)
                 }
             }
-        } else if (backend == ImageModelBackend.SDXL_NPU) {
+        } else if (backend == ImageModelBackend.SDXL_NPU || backend == ImageModelBackend.ANIMA_NPU) {
             resolutions += listOf(
                 ImageResolution(896, 1152),
                 ImageResolution(1152, 896),

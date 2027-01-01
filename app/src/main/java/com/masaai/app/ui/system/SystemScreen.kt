@@ -4,7 +4,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,14 +17,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Backup
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -47,12 +52,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,6 +71,7 @@ import com.masaai.app.system.SystemTelemetry
 import com.masaai.app.ui.MasaUiState
 import com.masaai.app.ui.MasaViewModel
 import com.masaai.app.ui.theme.MasaColors
+import com.masaai.app.ui.theme.MasaThemePreset
 
 @Composable
 fun SystemScreen(
@@ -180,6 +188,120 @@ fun SystemScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = if (telemetry.guardLevel == GuardAlertLevel.AUTO_PAUSE) MasaColors.Error else MasaColors.Warning,
                         )
+                    }
+                }
+            }
+        }
+
+        // Dual-color harmonious UI Theme selector
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MasaColors.Surface),
+            border = BorderStroke(1.dp, MasaColors.Border),
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Palette,
+                        contentDescription = null,
+                        tint = MasaColors.GoldSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column {
+                        Text(
+                            text = "مظهر وألوان الواجهة (ثنائي اللون)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MasaColors.CyanPrimary,
+                        )
+                        Text(
+                            text = "6 خيارات داكنة متناسقة بلونين — يمكنك أيضاً التبديل السريع من زر الألوان بالأعلى",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MasaColors.TextSecondary,
+                        )
+                    }
+                }
+
+                MasaThemePreset.entries.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        pair.forEach { preset ->
+                            val p = preset.palette
+                            val selected = settings.themeId == p.id
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        viewModel.updateAppSettings { it.copy(themeId = p.id) }
+                                    },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) p.surfaceVariant else p.background,
+                                border = BorderStroke(
+                                    width = if (selected) 1.8.dp else 1.dp,
+                                    brush = if (selected) {
+                                        Brush.horizontalGradient(listOf(p.primary, p.secondary))
+                                    } else {
+                                        Brush.horizontalGradient(listOf(p.border, p.border))
+                                    },
+                                ),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(44.dp)
+                                                .height(14.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(Brush.horizontalGradient(listOf(p.primary, p.secondary))),
+                                        )
+                                        if (selected) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.CheckCircle,
+                                                contentDescription = "مفعّل",
+                                                tint = p.primary,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        } else {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Box(Modifier.size(8.dp).clip(CircleShape).background(p.primary))
+                                                Box(Modifier.size(8.dp).clip(CircleShape).background(p.secondary))
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = p.nameAr,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = p.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = p.subtitleAr,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = p.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -308,7 +430,7 @@ fun SystemScreen(
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MasaColors.CyanPrimary,
-                            contentColor = Color(0xFF041724),
+                            contentColor = MasaColors.OnPrimary,
                         ),
                     ) {
                         Icon(Icons.Outlined.Backup, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -456,11 +578,11 @@ fun SystemScreen(
                             modifier = Modifier.fillMaxWidth(),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MasaColors.CyanPrimary,
-                                contentColor = Color(0xFF041724),
+                                contentColor = MasaColors.OnPrimary,
                             ),
                         ) {
                             if (uiState.isProbingHardware) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF041724))
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MasaColors.OnPrimary)
                                 Spacer(Modifier.width(6.dp))
                                 Text("جاري الفحص...")
                             } else {

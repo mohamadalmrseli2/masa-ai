@@ -348,11 +348,11 @@ jobs:
           APK="app/build/outputs/apk/debug/app-debug.apk"
           ls -lh "$APK"
           unzip -l "$APK" | grep "lib/arm64-v8a/" | head -n 45
-          cp "$APK" MasaAi-v1.1-LocalDream-NpuForge-debug.apk
+          cp "$APK" MasaAi-v1.2-debug.apk
 
       - name: Upload Masa Ai APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MasaAi-v1.1-debug-apk
-          path: MasaAi-v1.1-LocalDream-NpuForge-debug.apk
+          name: MasaAi-v1.2-debug-apk
+          path: MasaAi-v1.2-debug.apk
           retention-days: 30

@@ -122,7 +122,33 @@ fun NpuForgeScreen(
     val hasCompilerBinary = remember {
         File(context.applicationInfo.nativeLibraryDir, "libqnncontextgen.so").exists()
     }
-    val sdxlVaeReady = remember(convertState) { SdxlVae.isReady(context) }
+    var storageRefreshTick by remember { mutableIntStateOf(0) }
+    val sdxlVaeReady = remember(convertState, storageRefreshTick) { SdxlVae.isReady(context) }
+    val freeStorageGb = remember(convertState, storageRefreshTick) {
+        context.noBackupFilesDir.usableSpace / 1_000_000_000.0
+    }
+
+    val importVaeZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            SdxlVae.importZip(context, input)
+                        } ?: false
+                    }.getOrDefault(false)
+                }
+                storageRefreshTick++
+                if (ok) {
+                    viewModel.showBanner("تم استيراد حزمة SDXL VAE بنجاح وجاهزة للاستخدام ✓")
+                } else {
+                    viewModel.showBanner("ملف ZIP المختار لا يحتوي على vae_encoder.bin و vae_decoder.bin.", isError = true)
+                }
+            }
+        }
+    }
 
     LaunchedEffect(convertState) {
         val running = convertState as? ConvertService.State.Running ?: return@LaunchedEffect
@@ -201,20 +227,33 @@ fun NpuForgeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "الشريحة: ${socModelCompat()} • أدوات QAIRT: ${if (hasCompilerBinary) "مدمجة ✓" else "تُدمج في CI"}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (hasCompilerBinary) MasaColors.Success else MasaColors.Warning,
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "الشريحة: ${socModelCompat()} • أدوات QAIRT: ${if (hasCompilerBinary) "مدمجة ✓" else "تُدمج في CI"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (hasCompilerBinary) MasaColors.Success else MasaColors.Warning,
+                        )
+                        Text(
+                            text = String.format("التخزين الحر: %.1f GB (SD1.5 يحتاج ~5 GB • SDXL يحتاج ~14 GB)", freeStorageGb),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (freeStorageGb < 8.0) MasaColors.Warning else MasaColors.TextSecondary,
+                        )
+                    }
                     TextButton(
                         onClick = {
-                            scope.launch(Dispatchers.IO) {
-                                File(context.noBackupFilesDir, "work").deleteRecursively()
-                                context.cacheDir.listFiles()?.forEach { f ->
-                                    if (f.name != "opencl-cache") f.deleteRecursively()
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    File(context.noBackupFilesDir, "work").deleteRecursively()
+                                    context.noBackupFilesDir.listFiles()?.forEach { f ->
+                                        if (f.isDirectory && f.name.startsWith("work")) f.deleteRecursively()
+                                    }
+                                    context.cacheDir.listFiles()?.forEach { f ->
+                                        if (f.name != "opencl-cache") f.deleteRecursively()
+                                    }
                                 }
+                                storageRefreshTick++
+                                viewModel.showBanner("تم تنظيف ملفات التحويل المؤقتة وتحديث المساحة.")
                             }
-                            viewModel.showBanner("تم تنظيف ملفات التحويل المؤقتة.")
                         },
                         enabled = !isRunning,
                     ) {
@@ -354,7 +393,7 @@ fun NpuForgeScreen(
                                 modifier = Modifier.weight(1f),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MasaColors.CyanPrimary,
-                                    contentColor = Color(0xFF041724),
+                                    contentColor = MasaColors.OnPrimary,
                                 ),
                             ) {
                                 Text("إضافة لـLocal Dream", fontWeight = FontWeight.Bold)
@@ -424,7 +463,7 @@ fun NpuForgeScreen(
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MasaColors.CyanPrimary,
-                        contentColor = Color(0xFF041724),
+                        contentColor = MasaColors.OnPrimary,
                     ),
                 ) {
                     Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -551,38 +590,54 @@ fun NpuForgeScreen(
                             }
                         }
                     } else {
-                        // SDXL VAE status check
+                        // SDXL VAE status check (built automatically BEFORE copying checkpoint, or importable via ZIP)
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = MasaColors.Background,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = if (sdxlVaeReady) "SDXL VAE جاهز ومبني لشريحتك ✓" else "SDXL يتطلب تحضير VAE مرة واحدة (335 MB)",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (sdxlVaeReady) MasaColors.Success else MasaColors.Warning,
-                                    )
-                                }
-                                if (!sdxlVaeReady) {
+                                Text(
+                                    text = if (sdxlVaeReady) {
+                                        "SDXL VAE جاهز ومبني لشريحتك ✓"
+                                    } else {
+                                        "SDXL يتطلب تحضير VAE مرة واحدة (يُبنى الآن قبل نسخ ملف 6.5 GB لتوفير المساحة، أو يمكنك استيراده جاهزاً)"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (sdxlVaeReady) MasaColors.Success else MasaColors.Warning,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (!sdxlVaeReady) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                viewModel.unloadAllHeavyEnginesForNpuForge {
+                                                    ConvertService.downloadVae(context)
+                                                }
+                                            },
+                                            enabled = !isRunning,
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("تحضير VAE", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
                                     OutlinedButton(
-                                        onClick = {
-                                            viewModel.unloadAllHeavyEnginesForNpuForge {
-                                                ConvertService.downloadVae(context)
-                                            }
-                                        },
+                                        onClick = { importVaeZipLauncher.launch(arrayOf("application/zip", "*/*")) },
                                         enabled = !isRunning,
+                                        modifier = Modifier.weight(1f),
                                     ) {
-                                        Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(15.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("تحضير VAE", style = MaterialTheme.typography.labelSmall)
+                                        Text("استيراد VAE (.zip)", style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
                             }
@@ -675,7 +730,7 @@ fun NpuForgeScreen(
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MasaColors.GoldSecondary,
-                            contentColor = Color(0xFF1F1604),
+                            contentColor = MasaColors.OnSecondary,
                         ),
                     ) {
                         Icon(Icons.Outlined.Build, contentDescription = null, modifier = Modifier.size(18.dp))

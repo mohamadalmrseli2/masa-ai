@@ -231,6 +231,7 @@ data class AppSettings(
     val autoSummarizeEnabled: Boolean = true,
     val autoSummarizeThresholdPercent: Int = 78,
     val lastLoadedModelId: String? = null,
+    val themeId: String = "CYAN_GOLD",
 )
 
 @Serializable

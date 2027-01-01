@@ -151,7 +151,7 @@ fun ModelsScreen(
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MasaColors.CyanPrimary,
-                            contentColor = Color(0xFF041724),
+                            contentColor = MasaColors.OnPrimary,
                         ),
                     ) {
                         Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -479,11 +479,11 @@ private fun ModelItemCard(
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (isLoaded) MasaColors.Error else MasaColors.CyanPrimary,
-                        contentColor = if (isLoaded) Color.White else Color(0xFF041724),
+                        contentColor = if (isLoaded) Color.White else MasaColors.OnPrimary,
                     ),
                 ) {
                     if (isStarting) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF041724))
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MasaColors.OnPrimary)
                         Spacer(Modifier.width(6.dp))
                         Text("جاري التحميل...")
                     } else if (isLoaded) {

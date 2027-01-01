@@ -29,9 +29,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         setContent {
-            MasaAiTheme {
-                MasaMainApp()
-            }
+            MasaMainApp()
         }
     }
 

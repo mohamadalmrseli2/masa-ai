@@ -176,7 +176,7 @@ fun LocalDreamScreen(
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MasaColors.CyanPrimary,
-                            contentColor = Color(0xFF041724),
+                            contentColor = MasaColors.OnPrimary,
                         ),
                     ) {
                         Icon(Icons.Outlined.FolderZip, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -389,7 +389,7 @@ fun LocalDreamScreen(
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MasaColors.CyanPrimary,
-                                    contentColor = Color(0xFF041724),
+                                    contentColor = MasaColors.OnPrimary,
                                 ),
                             ) {
                                 Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -442,7 +442,7 @@ fun LocalDreamScreen(
                                     modifier = Modifier.weight(1f),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = MasaColors.GoldSecondary,
-                                        contentColor = Color(0xFF1F1604),
+                                        contentColor = MasaColors.OnSecondary,
                                     ),
                                 ) {
                                     Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))

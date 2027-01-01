@@ -169,6 +169,37 @@ class LlamaServerEngine(
                 return@withContext firstAttempt
             }
 
+            // If OpenCL failed to compile kernels (e.g. Adreno err=-6 CL_OUT_OF_HOST_MEMORY or stale cache),
+            // wipe opencl-cache and retry with split kernel programs + disabled fusion before falling back!
+            val firstErrMsg = firstAttempt.exceptionOrNull()?.message.orEmpty()
+            var openClSafeMode = false
+            if (requestedBackend == BackendChoice.OPENCL &&
+                (firstErrMsg.contains("kernel compile", true) ||
+                    firstErrMsg.contains("err=-6", true) ||
+                    firstErrMsg.contains("code=1", true))
+            ) {
+                openClSafeMode = true
+                logStore.log(
+                    "ENGINE",
+                    "فشل تجميع نواة OpenCL (err=-6) — جاري مسح الكاش وإعادة المحاولة بالوضع الآمن (SPLIT_PROGRAMS=1)...",
+                    level = "WARN",
+                )
+                runCatching { File(context.cacheDir, "opencl-cache").deleteRecursively() }
+                stopProcessLocked(intentional = true)
+                val safeAttempt = startProcessAndWaitHealth(
+                    model = model,
+                    engineId = resolvedEngine,
+                    backend = requestedBackend,
+                    devices = devices,
+                    fallbackNotice = "تم تشغيل OpenCL (Adreno GPU) بالوضع الآمن لتفادي خطأ تجميع النواة (err=-6).",
+                    openClSafeMode = true,
+                )
+                if (safeAttempt.isSuccess) {
+                    return@withContext safeAttempt
+                }
+                firstAttempt = safeAttempt
+            }
+
             // If OpenCL or Hexagon hit memory/IOVA pressure at high ngl, retry once with conservative partial offload before falling back to CPU
             if ((requestedBackend == BackendChoice.OPENCL || requestedBackend == BackendChoice.HEXAGON) &&
                 model.settings.gpuLayers > 16
@@ -187,6 +218,7 @@ class LlamaServerEngine(
                     backend = requestedBackend,
                     devices = devices,
                     fallbackNotice = "تم تحميل ${requestedBackend.labelAr} بتفريغ جزئي ($partialLayers طبقة) للحفاظ على الذاكرة.",
+                    openClSafeMode = openClSafeMode,
                 )
                 if (partialAttempt.isSuccess) {
                     return@withContext partialAttempt
@@ -272,6 +304,7 @@ class LlamaServerEngine(
         backend: BackendChoice,
         devices: List<DetectedDevice>,
         fallbackNotice: String? = null,
+        openClSafeMode: Boolean = false,
     ): Result<EngineSnapshot> {
         val nativeLibDir = context.applicationInfo.nativeLibraryDir
         val binary = File(nativeLibDir, engineId.binaryName)
@@ -316,11 +349,20 @@ class LlamaServerEngine(
                 directory(context.cacheDir)
                 redirectErrorStream(true)
                 val env = environment()
+                env["TMPDIR"] = context.cacheDir.absolutePath
                 env["LD_LIBRARY_PATH"] = "$nativeLibDir:/vendor/lib64:/system/vendor/lib64"
                 env["ADSP_LIBRARY_PATH"] = "$nativeLibDir;/vendor/lib/rfsa/adsp;/system/lib/rfsa/adsp;/dsp"
                 env["GGML_HEXAGON_LIBHTP_DIR"] = nativeLibDir
-                env["GGML_OPENCL_KERNEL_CACHE_DIR"] = openClCacheDir.absolutePath
-                env["GGML_OPENCL_ADRENO_USE_LARGE_BUFFER"] = "1"
+                if (backend == BackendChoice.OPENCL) {
+                    env["GGML_OPENCL_PIN_DRIVER_CORES"] = "0"
+                    if (openClSafeMode) {
+                        env["GGML_OPENCL_SPLIT_PROGRAMS"] = "1"
+                        env["GGML_OPENCL_DISABLE_FUSION"] = "1"
+                        env["GGML_OPENCL_KERNEL_CACHE_DIR"] = "off"
+                    } else {
+                        env["GGML_OPENCL_KERNEL_CACHE_DIR"] = openClCacheDir.absolutePath
+                    }
+                }
                 if (backend == BackendChoice.HEXAGON) {
                     env["GGML_HEXAGON_HOSTBUF"] = "0"
                     env["GGML_HEXAGON_DMA64"] = "1"
@@ -458,9 +500,6 @@ class LlamaServerEngine(
                 // --no-mmap prevents Android LMK OOM (code=137) caused by holding both mmap page cache + OpenCL buffers in unified RAM
                 if (helpText.contains("--no-mmap")) {
                     args += "--no-mmap"
-                }
-                if (helpText.contains("--no-host")) {
-                    args += "--no-host"
                 }
                 args += listOf("-ngl", s.gpuLayers.coerceIn(0, 999).toString())
             }

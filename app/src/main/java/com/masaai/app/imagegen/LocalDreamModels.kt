@@ -7,6 +7,7 @@ import kotlinx.serialization.Serializable
 enum class ImageModelBackend(val cliType: String, val labelAr: String, val isNpu: Boolean) {
     SD15_NPU("sd15npu", "SD 1.5 (NPU QNN)", true),
     SDXL_NPU("sdxl", "SDXL (NPU QNN)", true),
+    ANIMA_NPU("anima", "Anima (NPU QNN)", true),
     SD15_CPU("sd15cpu", "SD 1.5 (CPU MNN)", false),
     SDXL_CPU("sdxlmnn", "SDXL (CPU MNN)", false),
 }

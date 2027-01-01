@@ -78,6 +78,8 @@ object SdxlVae {
      * cut off by a failed download, left a mixed or truncated pair under a stamp that still said
      * ready, so every later SDXL export carried it and nothing rebuilt it.
      */
+    fun importZip(context: Context, input: InputStream): Boolean = importZip(dir(context), input)
+
     internal fun importZip(d: File, input: InputStream): Boolean {
         d.mkdirs()
         val parts = FILES.associateWith { File(d, "$it.import") }
@@ -86,9 +88,10 @@ object SdxlVae {
             ZipInputStream(input.buffered()).use { zip ->
                 var entry = zip.nextEntry
                 while (entry != null) {
-                    parts[entry.name]?.let { part ->
+                    val baseName = entry.name.replace('\\', '/').substringAfterLast('/')
+                    parts[baseName]?.let { part ->
                         part.outputStream().use { zip.copyTo(it) }
-                        found += entry.name
+                        found += baseName
                     }
                     entry = zip.nextEntry
                 }

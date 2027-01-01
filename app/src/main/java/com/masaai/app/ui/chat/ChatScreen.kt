@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
@@ -57,9 +58,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +81,7 @@ import com.masaai.app.engine.EngineSnapshot
 import com.masaai.app.ui.MasaUiState
 import com.masaai.app.ui.MasaViewModel
 import com.masaai.app.ui.theme.MasaColors
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -93,7 +97,30 @@ fun ChatScreen(
     var exportAsJsonPending by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
+
+    val isNearBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            if (total == 0) return@derivedStateOf true
+            val visible = info.visibleItemsInfo
+            if (visible.any { it.key == "chat_bottom_anchor" }) return@derivedStateOf true
+            val last = visible.lastOrNull() ?: return@derivedStateOf true
+            last.index >= total - 2 && (last.offset + last.size) <= info.viewportEndOffset + 180
+        }
+    }
+    var autoFollowBottom by remember { mutableStateOf(true) }
+
+    // Pause auto-follow when user drags upward; re-enable when user returns near bottom
+    LaunchedEffect(listState.isScrollInProgress, isNearBottom) {
+        if (listState.isScrollInProgress) {
+            autoFollowBottom = isNearBottom
+        } else if (isNearBottom) {
+            autoFollowBottom = true
+        }
+    }
 
     val attachFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -107,9 +134,21 @@ fun ChatScreen(
         if (uri != null) viewModel.exportActiveConversation(uri, asJson = exportAsJsonPending)
     }
 
-    LaunchedEffect(uiState.messages.size, uiState.messages.lastOrNull()?.content?.length) {
+    // Scroll to bottom anchor when a new message is added or conversation switches
+    LaunchedEffect(uiState.activeConversation?.id, uiState.messages.size) {
         if (uiState.messages.isNotEmpty()) {
-            listState.animateScrollToItem(uiState.messages.lastIndex)
+            autoFollowBottom = true
+            val targetIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+            listState.scrollToItem(targetIdx)
+        }
+    }
+
+    // Follow live streaming tokens smoothly at the bottom anchor (never jumping back to the top of a long message!)
+    val lastMsg = uiState.messages.lastOrNull()
+    LaunchedEffect(lastMsg?.content?.length, lastMsg?.thinkingContent?.length) {
+        if (uiState.messages.isNotEmpty() && autoFollowBottom && !listState.isScrollInProgress) {
+            val targetIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+            listState.scrollToItem(targetIdx)
         }
     }
 
@@ -252,58 +291,105 @@ fun ChatScreen(
                 }
             }
         } else {
-            LazyColumn(
-                state = listState,
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (!uiState.activeConversation?.summaryContext.isNullOrBlank()) {
-                    item(key = "summary_banner") {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            color = MasaColors.SurfaceVariant,
-                            border = BorderStroke(1.dp, MasaColors.GoldSecondary.copy(alpha = 0.35f)),
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                Text(
-                                    text = "ملخص السياق المضغوط",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MasaColors.GoldSecondary,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = uiState.activeConversation?.summaryContext.orEmpty(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MasaColors.TextSecondary,
-                                    maxLines = 4,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (!uiState.activeConversation?.summaryContext.isNullOrBlank()) {
+                        item(key = "summary_banner") {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                color = MasaColors.SurfaceVariant,
+                                border = BorderStroke(1.dp, MasaColors.GoldSecondary.copy(alpha = 0.35f)),
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text(
+                                        text = "ملخص السياق المضغوط",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MasaColors.GoldSecondary,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = uiState.activeConversation?.summaryContext.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MasaColors.TextSecondary,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
+
+                    items(uiState.messages, key = { it.id }) { msg ->
+                        val isLastAssistant = msg.role == MessageRole.ASSISTANT &&
+                            msg.id == uiState.messages.lastOrNull { it.role == MessageRole.ASSISTANT }?.id
+                        MessageBubble(
+                            message = msg,
+                            isLastAssistant = isLastAssistant,
+                            isGenerating = uiState.isGenerating,
+                            onCopy = {
+                                clipboard.setText(AnnotatedString(msg.content))
+                                viewModel.showBanner("تم نسخ الرسالة.")
+                            },
+                            onCodeCopied = { viewModel.showBanner("تم نسخ الكود.") },
+                            onEditUser = { editingMessage = msg },
+                            onRegenerate = { viewModel.regenerateLastResponse() },
+                            onResume = { viewModel.resumeMessage(msg.id) },
+                        )
+                    }
+
+                    // Bottom anchor item so scrolling to the end always reveals the newest streamed lines
+                    item(key = "chat_bottom_anchor") {
+                        Spacer(modifier = Modifier.height(4.dp))
+                    }
                 }
 
-                items(uiState.messages, key = { it.id }) { msg ->
-                    val isLastAssistant = msg.role == MessageRole.ASSISTANT &&
-                        msg.id == uiState.messages.lastOrNull { it.role == MessageRole.ASSISTANT }?.id
-                    MessageBubble(
-                        message = msg,
-                        isLastAssistant = isLastAssistant,
-                        isGenerating = uiState.isGenerating,
-                        onCopy = {
-                            clipboard.setText(AnnotatedString(msg.content))
-                            viewModel.showBanner("تم نسخ الرسالة.")
+                if (!isNearBottom) {
+                    Surface(
+                        onClick = {
+                            autoFollowBottom = true
+                            coroutineScope.launch {
+                                val targetIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                listState.animateScrollToItem(targetIdx)
+                            }
                         },
-                        onCodeCopied = { viewModel.showBanner("تم نسخ الكود.") },
-                        onEditUser = { editingMessage = msg },
-                        onRegenerate = { viewModel.regenerateLastResponse() },
-                        onResume = { viewModel.resumeMessage(msg.id) },
-                    )
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 10.dp),
+                        shape = RoundedCornerShape(999.dp),
+                        color = MasaColors.SurfaceVariant.copy(alpha = 0.96f),
+                        border = BorderStroke(1.dp, MasaColors.dualAccentBrush()),
+                        shadowElevation = 6.dp,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.KeyboardArrowDown,
+                                contentDescription = "النزول للأسفل",
+                                tint = MasaColors.CyanPrimary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = if (uiState.isGenerating) "متابعة الكتابة بالأسفل" else "النزول للأسفل",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MasaColors.TextPrimary,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -422,7 +508,11 @@ fun ChatScreen(
                         Icon(
                             Icons.AutoMirrored.Outlined.Send,
                             contentDescription = "إرسال",
-                            tint = Color(0xFF041724),
+                            tint = if (inputText.isNotBlank() || uiState.pendingAttachments.isNotEmpty()) {
+                                MasaColors.OnPrimary
+                            } else {
+                                MasaColors.TextSecondary
+                            },
                         )
                     }
                 }
@@ -584,10 +674,10 @@ private fun MessageBubble(
     onResume: () -> Unit,
 ) {
     val isUser = message.role == MessageRole.USER
-    val bgColor = if (isUser) Color(0xFF14314A) else MasaColors.Surface
+    val bgColor = if (isUser) MasaColors.UserBubbleBg else MasaColors.Surface
     val borderColor = when {
         message.status == MessageStatus.INTERRUPTED -> MasaColors.Warning.copy(alpha = 0.7f)
-        isUser -> MasaColors.CyanPrimary.copy(alpha = 0.4f)
+        isUser -> MasaColors.CyanPrimary.copy(alpha = 0.45f)
         else -> MasaColors.Border
     }
 
@@ -598,7 +688,7 @@ private fun MessageBubble(
         border = BorderStroke(1.dp, borderColor),
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
-            // Header row
+            // Header row (ellipsize long model names so tok/s stays clean on one horizontal line)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -606,16 +696,29 @@ private fun MessageBubble(
             ) {
                 Text(
                     text = if (isUser) "أنت" else (message.modelName ?: "Masa Ai"),
+                    modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = if (isUser) MasaColors.CyanPrimary else MasaColors.GoldSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 if (!isUser && message.tokensPerSecond > 0.1) {
-                    Text(
-                        text = String.format("%.1f tok/s", message.tokensPerSecond),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MasaColors.TextSecondary,
-                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MasaColors.Background.copy(alpha = 0.75f),
+                        border = BorderStroke(1.dp, MasaColors.Border),
+                    ) {
+                        Text(
+                            text = String.format("%.1f tok/s", message.tokensPerSecond),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MasaColors.CyanPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
 
@@ -709,7 +812,7 @@ private fun MessageBubble(
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MasaColors.GoldSecondary,
-                                contentColor = Color(0xFF1F1604),
+                                contentColor = MasaColors.OnSecondary,
                             ),
                         ) {
                             Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
