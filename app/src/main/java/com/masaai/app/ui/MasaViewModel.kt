@@ -68,6 +68,7 @@ data class MasaUiState(
     val probeResults: List<EngineProbeOutput> = emptyList(),
     val isProbingHardware: Boolean = false,
     val localDreamImportStatus: String? = null,
+    val videoImportStatus: String? = null,
 )
 
 class MasaViewModel(application: Application) : AndroidViewModel(application) {
@@ -77,6 +78,7 @@ class MasaViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = container.modelRepository
     val engine = container.engine
     val localDreamEngine = container.localDreamEngine
+    val videoGenEngine = container.videoGenEngine
     val openCodeEngine = container.openCodeEngine
     val localServer = container.localServer
     val systemMonitor = container.systemMonitor
@@ -229,10 +231,19 @@ class MasaViewModel(application: Application) : AndroidViewModel(application) {
                 )
 
             if (needsReload) {
+                val contextIncreased = newSettings.contextSize > oldSettings.contextSize
                 showBanner("تم حفظ إعدادات ${model.name} — جاري إعادة تحميل المحرك لتطبيقها...")
                 val res = engine.loadModel(updated)
                 res.onSuccess { snap ->
-                    showBanner(snap.fallbackNotice ?: "تم تطبيق الإعدادات الجديدة على ${model.name}.")
+                    if (contextIncreased) {
+                        autoResumeAttemptedIds.clear()
+                        showBanner(
+                            snap.fallbackNotice
+                                ?: "تم رفع السياق إلى ${newSettings.contextSize} توكن — يمكنك الآن الضغط على (أكمل) لمتابعة المحادثة من آخر حرف.",
+                        )
+                    } else {
+                        showBanner(snap.fallbackNotice ?: "تم تطبيق الإعدادات الجديدة على ${model.name}.")
+                    }
                 }.onFailure { err ->
                     showBanner("تعذّر إعادة تحميل النموذج بالإعدادات الجديدة: ${err.message}", isError = true)
                 }
@@ -713,16 +724,21 @@ class MasaViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isGenerating = true) }
             var currentConv = conversation
             var currentMsg = targetAssistantMessage
-            val settings = targetAssistantMessage.settingsSnapshotJson?.let {
-                runCatching { MasaJson.decodeFromString<ModelSettings>(it) }.getOrNull()
-            } ?: model.settings
+            // Always use live model.settings on resume so raising contextSize or tweaking settings takes effect immediately!
+            val settings = if (isResume) {
+                model.settings
+            } else {
+                targetAssistantMessage.settingsSnapshotJson?.let {
+                    runCatching { MasaJson.decodeFromString<ModelSettings>(it) }.getOrNull()
+                } ?: model.settings
+            }
 
             try {
-                // Auto-summarize older turns before context fills up
+                // Auto-summarize older turns before context fills up (skip during explicit Resume so continuation stays verbatim)
                 val allBefore = db.getMessages(currentConv.id).filter { it.createdAt < currentMsg.createdAt }
                 val estimated = estimateContextTokens(currentConv, allBefore)
                 val threshold = (settings.contextSize * (_uiState.value.appSettings.autoSummarizeThresholdPercent / 100.0)).toInt()
-                if (_uiState.value.appSettings.autoSummarizeEnabled && estimated >= threshold && allBefore.size >= 4) {
+                if (!isResume && _uiState.value.appSettings.autoSummarizeEnabled && estimated >= threshold && allBefore.size >= 4) {
                     currentConv = performContextSummarization(currentConv, force = false) ?: currentConv
                 }
 
@@ -786,20 +802,29 @@ class MasaViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 result.onSuccess { finalChunk ->
-                    val completed = currentMsg.copy(
-                        status = MessageStatus.COMPLETED,
+                    val hitLengthLimit = finalChunk.finishReason.equals("length", ignoreCase = true)
+                    val finalMsg = currentMsg.copy(
+                        status = if (hitLengthLimit) MessageStatus.INTERRUPTED else MessageStatus.COMPLETED,
+                        errorMessage = if (hitLengthLimit) {
+                            "امتلأ حد السياق (${settings.contextSize}) — ارفع حجم السياق من تبويب النماذج ثم اضغط (أكمل) لمتابعة الرد."
+                        } else {
+                            null
+                        },
                         tokensPerSecond = if (finalChunk.tokensPerSecond > 0) finalChunk.tokensPerSecond else currentMsg.tokensPerSecond,
                         promptTokens = if (finalChunk.promptTokens > 0) finalChunk.promptTokens else currentMsg.promptTokens,
                         completionTokens = if (finalChunk.completionTokens > 0) finalChunk.completionTokens else currentMsg.completionTokens,
                         updatedAt = System.currentTimeMillis(),
                     )
-                    db.upsertMessage(completed)
+                    db.upsertMessage(finalMsg)
                     val refreshed = db.getMessages(currentConv.id)
                     _uiState.update {
                         it.copy(
                             messages = refreshed,
                             estimatedContextUsedTokens = estimateContextTokens(currentConv, refreshed),
                         )
+                    }
+                    if (hitLengthLimit) {
+                        showBanner("امتلأ السياق — ارفع حجم السياق من إعدادات النموذج ثم اضغط (أكمل) دون إعادة توليد.", isError = true)
                     }
                     saveActivePromptCache()
                 }.onFailure { err ->
@@ -1174,8 +1199,91 @@ class MasaViewModel(application: Application) : AndroidViewModel(application) {
             saveActivePromptCache()
             engine.unloadModel()
             localDreamEngine.stopBackend()
+            videoGenEngine.abortAndStop()
             openCodeEngine.stop()
             onReady()
+        }
+    }
+
+    // =========================================================
+    // Multi-Model Video Generation (FastWan NPU + sd.cpp GGUF)
+    // =========================================================
+
+    fun importVideoZip(uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(videoImportStatus = "جاري فحص وفك ضغط حزمة نموذج الفيديو...") }
+            val res = videoGenEngine.importVideoZip(uri) { msg ->
+                _uiState.update { it.copy(videoImportStatus = msg) }
+            }
+            _uiState.update { it.copy(videoImportStatus = null) }
+            res.onSuccess { model ->
+                showBanner("تم استيراد نموذج الفيديو: ${model.name} (${model.backend.labelAr})")
+            }.onFailure { err ->
+                showBanner("فشل استيراد حزمة الفيديو: ${err.message}", isError = true)
+            }
+        }
+    }
+
+    fun importVideoSeparateFiles(
+        name: String,
+        backend: com.masaai.app.videogen.VideoEngineBackend,
+        ditUri: Uri,
+        vaeUri: Uri?,
+        teUri: Uri?,
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(videoImportStatus = "جاري استيراد ملفات نموذج الفيديو ($name)...") }
+            val res = videoGenEngine.importSeparateFiles(name, backend, ditUri, vaeUri, teUri) { msg ->
+                _uiState.update { it.copy(videoImportStatus = msg) }
+            }
+            _uiState.update { it.copy(videoImportStatus = null) }
+            res.onSuccess { model ->
+                showBanner("تم إعداد نموذج الفيديو ${model.name} بنجاح!")
+            }.onFailure { err ->
+                showBanner("فشل استيراد ملفات الفيديو: ${err.message}", isError = true)
+            }
+        }
+    }
+
+    fun generateVideo(
+        model: com.masaai.app.videogen.VideoModelEntry,
+        params: com.masaai.app.videogen.VideoGenParams,
+    ) {
+        viewModelScope.launch {
+            val res = videoGenEngine.generateVideo(model, params)
+            res.onSuccess { rec ->
+                showBanner("تم توليد الفيديو (${rec.width}×${rec.height}, ${rec.fps}fps) بنجاح!")
+            }.onFailure { err ->
+                showBanner("فشل توليد الفيديو: ${err.message}", isError = true)
+            }
+        }
+    }
+
+    fun abortVideoGeneration() {
+        videoGenEngine.abortAndStop()
+    }
+
+    fun deleteVideoModel(model: com.masaai.app.videogen.VideoModelEntry) {
+        viewModelScope.launch {
+            videoGenEngine.deleteModel(model)
+            showBanner("تم حذف نموذج الفيديو: ${model.name}")
+        }
+    }
+
+    fun saveGeneratedVideoToGallery(record: com.masaai.app.videogen.GeneratedVideoRecord) {
+        viewModelScope.launch {
+            val res = videoGenEngine.saveVideoToDeviceGallery(record)
+            res.onSuccess { name ->
+                showBanner("تم حفظ الفيديو في المعرض: Movies/MasaAi/$name")
+            }.onFailure { err ->
+                showBanner("فشل حفظ الفيديو: ${err.message}", isError = true)
+            }
+        }
+    }
+
+    fun deleteGeneratedVideo(record: com.masaai.app.videogen.GeneratedVideoRecord) {
+        viewModelScope.launch {
+            videoGenEngine.deleteGalleryVideo(record)
         }
     }
 

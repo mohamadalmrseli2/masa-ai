@@ -239,12 +239,15 @@ fun CodePreviewDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(8.dp),
+                .padding(horizontal = 6.dp, vertical = 22.dp),
             shape = RoundedCornerShape(18.dp),
             color = MasaColors.Surface,
             border = BorderStroke(1.2.dp, MasaColors.dualAccentBrush()),
@@ -295,7 +298,7 @@ fun CodePreviewDialog(
                     }
                 }
 
-                // Isolated offline WebView canvas
+                // Isolated offline WebView canvas with explicit MATCH_PARENT layout params
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -305,6 +308,13 @@ fun CodePreviewDialog(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
                             WebView(ctx).apply {
+                                layoutParams = android.view.ViewGroup.LayoutParams(
+                                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                                )
+                                setBackgroundColor(android.graphics.Color.WHITE)
+                                isVerticalScrollBarEnabled = true
+                                isHorizontalScrollBarEnabled = true
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
                                 settings.allowFileAccess = false
@@ -312,7 +322,8 @@ fun CodePreviewDialog(
                                 settings.builtInZoomControls = true
                                 settings.displayZoomControls = false
                                 settings.useWideViewPort = true
-                                settings.loadWithOverviewMode = true
+                                settings.loadWithOverviewMode = false
+                                settings.layoutAlgorithm = WebSettings.LayoutAlgorithm.TEXT_AUTOSIZING
                                 settings.cacheMode = WebSettings.LOAD_NO_CACHE
                                 webViewClient = object : WebViewClient() {
                                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {

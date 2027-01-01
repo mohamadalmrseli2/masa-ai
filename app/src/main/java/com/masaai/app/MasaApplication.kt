@@ -11,6 +11,7 @@ import com.masaai.app.server.LocalOpenAiProxyServer
 import com.masaai.app.system.BackupManager
 import com.masaai.app.system.CrashAndLogStore
 import com.masaai.app.system.SystemMonitor
+import com.masaai.app.videogen.VideoGenEngine
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -42,12 +43,16 @@ class MasaAppContainer(application: Application) {
         systemMonitorProvider = { if (::systemMonitor.isInitialized) systemMonitor else null },
     )
 
+    lateinit var videoGenEngine: VideoGenEngine
+        private set
+
     val localDreamEngine = LocalDreamEngine(
         context = application,
         logStore = logStore,
         onBeforeStartHeavyEngine = {
-            // Strictly enforce one heavy engine in memory: unload LLM before starting Stable Diffusion NPU/CPU
+            // Strictly enforce one heavy engine in memory: unload LLM & Video before starting Local Dream
             engine.unloadModel()
+            if (::videoGenEngine.isInitialized) videoGenEngine.abortAndStop()
         },
     )
 
@@ -63,6 +68,15 @@ class MasaAppContainer(application: Application) {
     )
 
     init {
+        videoGenEngine = VideoGenEngine(
+            context = application,
+            logStore = logStore,
+            localDreamEngine = localDreamEngine,
+            onBeforeStartHeavyEngine = {
+                engine.unloadModel()
+                localDreamEngine.stopBackend()
+            },
+        )
         logStore.installUncaughtExceptionHandler()
         // Any message left in GENERATING from a crash/kill becomes INTERRUPTED ready for Resume!
         val recovered = db.markStaleGeneratingAsInterrupted()

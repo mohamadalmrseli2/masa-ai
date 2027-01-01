@@ -170,29 +170,37 @@ class LlamaServerEngine(
                 return@withContext firstAttempt
             }
 
-            // If OpenCL failed to compile kernels (e.g. Adreno err=-6 CL_OUT_OF_HOST_MEMORY or stale cache),
-            // wipe opencl-cache and retry with split kernel programs + disabled fusion before falling back!
+            // If OpenCL failed to compile kernels (err=-6) or hit LMK OOM (code=137),
+            // wipe opencl-cache and retry with split programs + disabled fusion + conservative offload!
             val firstErrMsg = firstAttempt.exceptionOrNull()?.message.orEmpty()
             var openClSafeMode = false
             if (requestedBackend == BackendChoice.OPENCL &&
                 (firstErrMsg.contains("kernel compile", true) ||
                     firstErrMsg.contains("err=-6", true) ||
-                    firstErrMsg.contains("code=1", true))
+                    firstErrMsg.contains("code=1", true) ||
+                    firstErrMsg.contains("code=137", true))
             ) {
                 openClSafeMode = true
+                val safeLayers = if (model.layerCount > 8) (model.layerCount / 3).coerceIn(6, 14) else 10
                 logStore.log(
                     "ENGINE",
-                    "فشل تجميع نواة OpenCL (err=-6) — جاري مسح الكاش وإعادة المحاولة بالوضع الآمن (SPLIT_PROGRAMS=1)...",
+                    "فشل OpenCL ($firstErrMsg) — جاري مسح الكاش وإعادة المحاولة بالوضع الآمن (ngl=$safeLayers, SPLIT_PROGRAMS=1)...",
                     level = "WARN",
                 )
                 runCatching { File(context.cacheDir, "opencl-cache").deleteRecursively() }
                 stopProcessLocked(intentional = true)
+                val safeModel = model.copy(
+                    settings = model.settings.copy(
+                        gpuLayers = minOf(model.settings.gpuLayers, safeLayers),
+                        kvCacheQuant = if (model.settings.kvCacheQuant == "F16") "Q8_0" else model.settings.kvCacheQuant,
+                    ),
+                )
                 val safeAttempt = startProcessAndWaitHealth(
-                    model = model,
+                    model = safeModel,
                     engineId = resolvedEngine,
                     backend = requestedBackend,
                     devices = devices,
-                    fallbackNotice = "تم تشغيل OpenCL (Adreno GPU) بالوضع الآمن لتفادي خطأ تجميع النواة (err=-6).",
+                    fallbackNotice = "تم تشغيل OpenCL (Adreno GPU) بالوضع الآمن ($safeLayers طبقة) لتفادي ضغط الذاكرة.",
                     openClSafeMode = true,
                 )
                 if (safeAttempt.isSuccess) {
@@ -205,10 +213,10 @@ class LlamaServerEngine(
             if ((requestedBackend == BackendChoice.VULKAN ||
                     requestedBackend == BackendChoice.OPENCL ||
                     requestedBackend == BackendChoice.HEXAGON) &&
-                model.settings.gpuLayers > 10
+                model.settings.gpuLayers > 8
             ) {
                 val partialLayers = when {
-                    requestedBackend == BackendChoice.OPENCL -> if (model.layerCount > 8) (model.layerCount / 3).coerceIn(8, 16) else 12
+                    requestedBackend == BackendChoice.OPENCL -> 6
                     model.layerCount > 8 -> (model.layerCount / 2).coerceIn(12, 24)
                     else -> 16
                 }
@@ -241,7 +249,15 @@ class LlamaServerEngine(
             // Automatic fallback to CPU if Vulkan, OpenCL, or Hexagon failed (per SPEC), unless disabled for explicit benchmark
             if (allowCpuFallback && requestedBackend != BackendChoice.CPU) {
                 val failureReason = firstAttempt.exceptionOrNull()?.message ?: "تعذّر تهيئة الخلفية"
-                val notice = "فشل تشغيل ${requestedBackend.labelAr} ($failureReason) — تم الرجوع تلقائياً إلى CPU."
+                val openClQuantHint = if (requestedBackend == BackendChoice.OPENCL &&
+                    !model.quantization.equals("Q4_0", true) &&
+                    !model.quantization.equals("Q8_0", true)
+                ) {
+                    " (تلميح: OpenCL Adreno يستهلك ذاكرة مضاعفة مع ${model.quantization} — يُفضّل Q4_0 أو استخدام Hexagon NPU / Vulkan)"
+                } else {
+                    ""
+                }
+                val notice = "فشل تشغيل ${requestedBackend.labelAr} ($failureReason)$openClQuantHint — تم الرجوع تلقائياً إلى CPU."
                 logStore.log("ENGINE", notice, level = "WARN")
                 stopProcessLocked(intentional = true)
 
@@ -366,10 +382,18 @@ class LlamaServerEngine(
                 env["LD_LIBRARY_PATH"] = "$nativeLibDir:/vendor/lib64:/system/vendor/lib64"
                 env["ADSP_LIBRARY_PATH"] = "$nativeLibDir;/vendor/lib/rfsa/adsp;/system/lib/rfsa/adsp;/dsp"
                 env["GGML_HEXAGON_LIBHTP_DIR"] = nativeLibDir
+                if (backend == BackendChoice.VULKAN) {
+                    // Adreno 750 Vulkan speed tuning: force quantized vector matmul shaders & steady command submission
+                    env["GGML_VK_FORCE_MMVQ"] = "1"
+                    env["GGML_VK_SUBALLOCATION_BLOCK_SIZE"] = "256"
+                    env["GGML_VK_MAX_NODES_PER_SUBMIT"] = "64"
+                }
                 if (backend == BackendChoice.OPENCL) {
+                    // Split kernel programs + disable xmem GEMM scratch buffers to prevent Adreno err=-6 & Android LMK code=137
                     env["GGML_OPENCL_PIN_DRIVER_CORES"] = "0"
+                    env["GGML_OPENCL_SPLIT_PROGRAMS"] = "1"
+                    env["GGML_OPENCL_ADRENO_XMEM_GEMM"] = "0"
                     if (openClSafeMode) {
-                        env["GGML_OPENCL_SPLIT_PROGRAMS"] = "1"
                         env["GGML_OPENCL_DISABLE_FUSION"] = "1"
                         env["GGML_OPENCL_KERNEL_CACHE_DIR"] = "off"
                     } else {
@@ -497,7 +521,7 @@ class LlamaServerEngine(
             args += listOf("--mmproj", model.mmprojPath)
         }
 
-        // Backend selection with Snapdragon 8 Gen 3 memory & IOVA optimizations
+        // Backend selection with Snapdragon 8 Gen 3 memory & bandwidth optimizations
         when (backend) {
             BackendChoice.CPU -> {
                 if (helpText.contains("--device")) {
@@ -513,6 +537,7 @@ class LlamaServerEngine(
                 if (helpText.contains("--no-mmap")) {
                     args += "--no-mmap"
                 }
+                args += listOf("-b", "512", "-ub", "256")
                 args += listOf("-ngl", s.gpuLayers.coerceIn(0, 999).toString())
             }
             BackendChoice.OPENCL -> {
@@ -520,10 +545,11 @@ class LlamaServerEngine(
                 if (helpText.contains("--device")) {
                     args += listOf("--device", devId)
                 }
-                // --no-mmap prevents Android LMK OOM (code=137) caused by holding both mmap page cache + OpenCL buffers in unified RAM
+                // --no-mmap + smaller batch buffers prevent Android LMK OOM (code=137) in unified LPDDR5X RAM
                 if (helpText.contains("--no-mmap")) {
                     args += "--no-mmap"
                 }
+                args += listOf("-b", "256", "-ub", "128")
                 args += listOf("-ngl", s.gpuLayers.coerceIn(0, 999).toString())
             }
             BackendChoice.HEXAGON -> {
@@ -559,13 +585,16 @@ class LlamaServerEngine(
             }
         }
 
-        // Flash Attention & KV Cache Quantization (Q8_0 / Q4_0 save massive RAM on long contexts & MoE models)
-        val wantKvQuant = s.kvCacheQuant.equals("Q8_0", true) || s.kvCacheQuant.equals("Q4_0", true)
-        if ((s.flashAttention || wantKvQuant) && (helpText.contains("--flash-attn") || helpText.contains("-fa,"))) {
+        // Flash Attention & KV Cache Quantization: auto-enable on Vulkan & OpenCL to cut Adreno memory bandwidth & RAM
+        val isGpuBackend = backend == BackendChoice.VULKAN || backend == BackendChoice.OPENCL
+        val autoGpuKvQ8 = isGpuBackend && s.kvCacheQuant.equals("F16", true) && model.fileSizeBytes >= 2_500_000_000L
+        val effectiveKvQuant = if (autoGpuKvQ8) "Q8_0" else s.kvCacheQuant
+        val wantKvQuant = effectiveKvQuant.equals("Q8_0", true) || effectiveKvQuant.equals("Q4_0", true)
+        if ((s.flashAttention || isGpuBackend || wantKvQuant) && (helpText.contains("--flash-attn") || helpText.contains("-fa,"))) {
             args += listOf("-fa", "on")
         }
         if (wantKvQuant && helpText.contains("--cache-type-k")) {
-            val kvType = s.kvCacheQuant.lowercase()
+            val kvType = effectiveKvQuant.lowercase()
             args += listOf("--cache-type-k", kvType)
             if (helpText.contains("--cache-type-v")) {
                 args += listOf("--cache-type-v", kvType)
@@ -855,6 +884,7 @@ class LlamaServerEngine(
         var lastTps = 0.0
         var promptTokens = 0
         var completionTokens = 0
+        var finishReason: String? = null
 
         return try {
             call.execute().use { response ->
@@ -888,6 +918,9 @@ class LlamaServerEngine(
                     }
 
                     val choice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject ?: continue
+                    choice["finish_reason"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }?.let {
+                        finishReason = it
+                    }
                     val delta = choice["delta"]?.jsonObject ?: continue
                     val reasoningPiece = delta["reasoning_content"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     val rawContentPiece = delta["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -926,6 +959,7 @@ class LlamaServerEngine(
                 promptTokens = promptTokens,
                 completionTokens = if (completionTokens > 0) completionTokens else tokenCount,
                 finished = true,
+                finishReason = finishReason,
             )
             if (flushedThink.isNotEmpty() || flushedContent.isNotEmpty()) {
                 onChunk(finalChunk)
@@ -956,6 +990,7 @@ class LlamaServerEngine(
         var lastTps = 0.0
         var promptTokens = 0
         var completionTokens = 0
+        var finishReason: String? = null
 
         return try {
             call.execute().use { response ->
@@ -977,6 +1012,11 @@ class LlamaServerEngine(
                         timings["predicted_per_second"]?.jsonPrimitive?.doubleOrNull?.let { if (it > 0.0) lastTps = it }
                         timings["prompt_n"]?.jsonPrimitive?.intOrNull?.let { if (it > 0) promptTokens = it }
                         timings["predicted_n"]?.jsonPrimitive?.intOrNull?.let { if (it > 0) completionTokens = it }
+                    }
+                    if (root["stopped_limit"]?.jsonPrimitive?.contentOrNull == "true" ||
+                        root["truncated"]?.jsonPrimitive?.contentOrNull == "true"
+                    ) {
+                        finishReason = "length"
                     }
                     val piece = root["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     if (piece.isNotEmpty()) {
@@ -1012,6 +1052,7 @@ class LlamaServerEngine(
                 promptTokens = promptTokens,
                 completionTokens = if (completionTokens > 0) completionTokens else tokenCount,
                 finished = true,
+                finishReason = finishReason,
             )
             if (ft.isNotEmpty() || fc.isNotEmpty()) {
                 onChunk(finalChunk)

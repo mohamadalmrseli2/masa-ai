@@ -28,11 +28,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderZip
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -51,7 +53,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -60,6 +61,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,9 +78,11 @@ import com.masaai.app.imagegen.GeneratedImageRecord
 import com.masaai.app.imagegen.ImageGenParams
 import com.masaai.app.imagegen.ImageModelEntry
 import com.masaai.app.imagegen.ImageResolution
+import com.masaai.app.imagegen.LocalDreamSchedulers
 import com.masaai.app.imagegen.LocalDreamState
 import com.masaai.app.ui.MasaViewModel
 import com.masaai.app.ui.theme.MasaColors
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -90,6 +94,7 @@ fun LocalDreamScreen(
     val models by engine.models.collectAsState()
     val gallery by engine.gallery.collectAsState()
     val uiState by viewModel.uiState.collectAsState()
+    val scope = rememberCoroutineScope()
 
     var selectedModelId by remember { mutableStateOf<String?>(null) }
     val selectedModel = models.firstOrNull { it.id == selectedModelId } ?: models.firstOrNull()
@@ -100,19 +105,23 @@ fun LocalDreamScreen(
     }
     var steps by remember { mutableIntStateOf(25) }
     var cfg by remember { mutableFloatStateOf(7.0f) }
-    var scheduler by remember { mutableStateOf("dpm") }
+    var scheduler by remember { mutableStateOf("dpm_karras") }
     var seedText by remember { mutableStateOf("") }
-    var selectedResolution by remember { mutableStateOf(ImageResolution(512, 512)) }
+    var selectedResolution by remember { mutableStateOf(ImageResolution(512, 512, "1:1")) }
     var showPreview by remember { mutableStateOf(true) }
     var lowRam by remember { mutableStateOf(true) }
     var viewingRecord by remember { mutableStateOf<GeneratedImageRecord?>(null) }
+
+    // Image-to-Image (img2img) state
+    var img2ImgPath by remember { mutableStateOf<String?>(null) }
+    var denoiseStrength by remember { mutableFloatStateOf(0.65f) }
 
     LaunchedEffect(selectedModel?.id) {
         selectedModel?.let { m ->
             steps = m.defaultSteps
             cfg = m.defaultCfg
             scheduler = m.defaultScheduler
-            selectedResolution = m.availableResolutions.firstOrNull() ?: ImageResolution(m.defaultWidth, m.defaultHeight)
+            selectedResolution = m.availableResolutions.firstOrNull() ?: ImageResolution(m.defaultWidth, m.defaultHeight, "1:1")
         }
     }
 
@@ -122,9 +131,29 @@ fun LocalDreamScreen(
         if (uri != null) viewModel.importLocalDreamQnnZip(uri)
     }
 
+    val pickSourceImageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                engine.stageInputImage(uri)
+                    .onSuccess { path ->
+                        img2ImgPath = path
+                        viewModel.showBanner("تم اختيار الصورة المرجعية لوضع (صورة إلى صورة).")
+                    }
+                    .onFailure { err ->
+                        viewModel.showBanner("تعذّر تحميل الصورة المرجعية: ${err.message}", isError = true)
+                    }
+            }
+        }
+    }
+
     val isBusy = snapshot.state == LocalDreamState.STARTING || snapshot.state == LocalDreamState.GENERATING
     val viewedBitmap = remember(viewingRecord?.filePath) {
         viewingRecord?.filePath?.let { BitmapFactory.decodeFile(it) }
+    }
+    val img2ImgPreview = remember(img2ImgPath) {
+        img2ImgPath?.let { BitmapFactory.decodeFile(it) }
     }
 
     LazyColumn(
@@ -157,7 +186,7 @@ fun LocalDreamScreen(
                                 color = MasaColors.CyanPrimary,
                             )
                             Text(
-                                text = "يدعم حزم QNN (.zip) لـSD 1.5 وSDXL على Snapdragon NPU + بديل CPU MNN",
+                                text = "يدعم SD 1.5 وSDXL وAnima وZ-Image وFLUX.2 Klein مع صورة-إلى-صورة و9 مُجدولات حديثة",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MasaColors.TextSecondary,
                             )
@@ -181,7 +210,7 @@ fun LocalDreamScreen(
                     ) {
                         Icon(Icons.Outlined.FolderZip, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("إضافة نموذج صور QNN بصيغة (.zip)", fontWeight = FontWeight.Bold)
+                        Text("إضافة نموذج صور QNN / DiT بصيغة (.zip)", fontWeight = FontWeight.Bold)
                     }
 
                     uiState.localDreamImportStatus?.let { status ->
@@ -197,7 +226,7 @@ fun LocalDreamScreen(
             }
         }
 
-        // Imported QNN Image Models Selector
+        // Imported Image Models Selector
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -276,11 +305,124 @@ fun LocalDreamScreen(
                             maxLines = 3,
                         )
 
-                        Text("الأبعاد المتاحة", style = MaterialTheme.typography.labelMedium, color = MasaColors.GoldSecondary)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // Image-to-Image (صورة إلى صورة) Section
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MasaColors.Background,
+                            border = BorderStroke(
+                                1.dp,
+                                if (img2ImgPath != null) MasaColors.GoldSecondary.copy(alpha = 0.65f) else MasaColors.Border,
+                            ),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = if (img2ImgPath != null) "صورة إلى صورة (Img2Img مفعّل ✓)" else "صورة إلى صورة (Img2Img — اختياري)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (img2ImgPath != null) MasaColors.GoldSecondary else MasaColors.TextPrimary,
+                                    )
+                                    if (img2ImgPath != null) {
+                                        IconButton(
+                                            onClick = { img2ImgPath = null },
+                                            modifier = Modifier.size(26.dp),
+                                        ) {
+                                            Icon(Icons.Outlined.Close, contentDescription = "إزالة الصورة", tint = MasaColors.Error, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (img2ImgPreview != null) {
+                                        Image(
+                                            bitmap = img2ImgPreview.asImageBitmap(),
+                                            contentDescription = "صورة مرجعية",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(62.dp)
+                                                .clip(RoundedCornerShape(10.dp)),
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { pickSourceImageLauncher.launch("image/*") },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        ) {
+                                            Icon(Icons.Outlined.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(
+                                                if (img2ImgPath == null) "اختيار صورة من المعرض" else "تغيير الصورة المرجعية",
+                                                style = MaterialTheme.typography.labelSmall,
+                                            )
+                                        }
+                                        val latestPath = (viewingRecord ?: snapshot.latestRecord)?.filePath
+                                        if (latestPath != null && latestPath != img2ImgPath) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    img2ImgPath = latestPath
+                                                    viewModel.showBanner("تم تعيين آخر صورة مولّدة كمرجع لـ Img2Img.")
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            ) {
+                                                Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                Spacer(Modifier.width(5.dp))
+                                                Text("استخدام آخر صورة مولّدة", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (img2ImgPath != null) {
+                                    Text(
+                                        text = "قوة التعديل (Denoise Strength): ${String.format("%.2f", denoiseStrength)} — ${
+                                            when {
+                                                denoiseStrength < 0.4f -> "تعديل خفيف جداً (يحافظ على الأصل)"
+                                                denoiseStrength < 0.7f -> "تعديل متوازن (موصى به)"
+                                                else -> "إعادة تخيّل قوية"
+                                            }
+                                        }",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MasaColors.GoldSecondary,
+                                    )
+                                    Slider(
+                                        value = denoiseStrength,
+                                        onValueChange = { denoiseStrength = it },
+                                        valueRange = 0.15f..0.95f,
+                                    )
+                                }
+                            }
+                        }
+
+                        // Rich Resolutions & Aspect Ratios Picker
+                        Text(
+                            text = "الأبعاد ونسبة العرض (${selectedResolution})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MasaColors.GoldSecondary,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             selectedModel.availableResolutions.forEach { res ->
                                 FilterChip(
-                                    selected = selectedResolution == res,
+                                    selected = selectedResolution.width == res.width && selectedResolution.height == res.height,
                                     onClick = { selectedResolution = res },
                                     label = { Text(res.toString(), style = MaterialTheme.typography.labelSmall) },
                                 )
@@ -288,18 +430,26 @@ fun LocalDreamScreen(
                         }
 
                         Text("الخطوات (Steps): $steps", style = MaterialTheme.typography.labelSmall, color = MasaColors.TextPrimary)
-                        Slider(value = steps.toFloat(), onValueChange = { steps = it.toInt() }, valueRange = 4f..50f)
+                        Slider(value = steps.toFloat(), onValueChange = { steps = it.toInt() }, valueRange = 2f..50f)
 
                         Text("CFG Scale: ${String.format("%.1f", cfg)}", style = MaterialTheme.typography.labelSmall, color = MasaColors.TextPrimary)
                         Slider(value = cfg, onValueChange = { cfg = it }, valueRange = 1f..15f)
 
-                        Text("المُجدول (Scheduler)", style = MaterialTheme.typography.labelMedium, color = MasaColors.GoldSecondary)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("dpm", "dpm_karras", "euler_a", "euler", "lcm").forEach { sch ->
+                        // Full 9 Modern Schedulers Selector
+                        Text(
+                            text = "المُجدول (Scheduler): ${LocalDreamSchedulers.labelFor(scheduler)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MasaColors.GoldSecondary,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            LocalDreamSchedulers.ALL.forEach { opt ->
                                 FilterChip(
-                                    selected = scheduler == sch,
-                                    onClick = { scheduler = sch },
-                                    label = { Text(sch, style = MaterialTheme.typography.labelSmall) },
+                                    selected = scheduler == opt.id,
+                                    onClick = { scheduler = opt.id },
+                                    label = { Text(opt.label, style = MaterialTheme.typography.labelSmall) },
                                 )
                             }
                         }
@@ -322,13 +472,13 @@ fun LocalDreamScreen(
                             Switch(checked = showPreview, onCheckedChange = { showPreview = it })
                         }
 
-                        if (selectedModel.defaultWidth >= 1024) {
+                        if (selectedModel.defaultWidth >= 1024 || selectedModel.backend.isDit) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("وضع توفير الذاكرة (SDXL Low-RAM)", style = MaterialTheme.typography.bodySmall, color = MasaColors.TextPrimary)
+                                Text("وضع توفير الذاكرة (Low-RAM)", style = MaterialTheme.typography.bodySmall, color = MasaColors.TextPrimary)
                                 Switch(checked = lowRam, onCheckedChange = { lowRam = it })
                             }
                         }
@@ -337,7 +487,7 @@ fun LocalDreamScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
                                     text = if (snapshot.state == LocalDreamState.STARTING) {
-                                        "جاري تحميل نموذج الصور على ${selectedModel.backend.labelAr} (سيُفرّغ نموذج الشات مؤقتاً لحفظ الذاكرة)..."
+                                        "جاري تحميل نموذج الصور على ${selectedModel.backend.labelAr}..."
                                     } else {
                                         "الخطوة ${snapshot.progressStep} / ${snapshot.progressTotalSteps}"
                                     },
@@ -375,10 +525,13 @@ fun LocalDreamScreen(
                                                 cfg = cfg,
                                                 width = selectedResolution.width,
                                                 height = selectedResolution.height,
+                                                aspectRatio = selectedResolution.effectiveAspectRatio,
                                                 seed = seedText.toLongOrNull(),
                                                 scheduler = scheduler,
                                                 showPreview = showPreview,
                                                 lowRam = lowRam,
+                                                inputImagePath = img2ImgPath,
+                                                denoiseStrength = denoiseStrength,
                                             ),
                                         )
                                     }
@@ -394,7 +547,10 @@ fun LocalDreamScreen(
                             ) {
                                 Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("توليد الصورة محلياً", fontWeight = FontWeight.Bold)
+                                Text(
+                                    if (img2ImgPath != null) "توليد صورة من صورة (Img2Img)" else "توليد الصورة محلياً",
+                                    fontWeight = FontWeight.Bold,
+                                )
                             }
                         }
                     }
@@ -429,7 +585,7 @@ fun LocalDreamScreen(
                         )
                         if (displayRecord != null && snapshot.previewBitmap == null) {
                             Text(
-                                text = "${displayRecord.width}×${displayRecord.height} • Seed: ${displayRecord.seed} • ${String.format("%.1fs", displayRecord.durationMs / 1000.0)}",
+                                text = "${displayRecord.width}×${displayRecord.height} • ${LocalDreamSchedulers.labelFor(displayRecord.scheduler)} • Seed: ${displayRecord.seed} • ${String.format("%.1fs", displayRecord.durationMs / 1000.0)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MasaColors.TextSecondary,
                             )

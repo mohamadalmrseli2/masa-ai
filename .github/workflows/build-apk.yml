@@ -8,16 +8,16 @@ on:
   workflow_dispatch:
     inputs:
       rebuild_engines:
-        description: "Force rebuild of native llama.cpp engines (bypass cache)"
+        description: "Force rebuild of native llama.cpp / sd.cpp engines (bypass cache)"
         type: boolean
         default: false
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-official-engine:
-    name: Build Official llama.cpp (CPU + OpenCL + Hexagon)
+    name: Build Official llama.cpp (CPU + OpenCL + Vulkan + Hexagon)
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.meta.outputs.sha }}
@@ -87,7 +87,7 @@ jobs:
                 -B /workspace/build-official
 
               cmake --build /workspace/build-official \
-                --target llama-server ggml-cpu ggml-opencl ggml-vulkan ggml-hexagon htp-v73 htp-v75 htp-v79 htp-v81 htp-v85 \
+                --target llama-server ggml-cpu ggml-opencl ggml-vulkan ggml-hexagon htp-v73 htp-v75 htp-v79 htp-v81 \
                 -j "$(nproc)"
 
               STRIP="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
@@ -95,15 +95,12 @@ jobs:
 
               cp -L /workspace/build-official/bin/llama-server /out/libmasa_llama_official.so
 
-              # Copy all built .so libraries (llama, mtmd, ggml, backends, adreno bin kernels, vulkan, hexagon htp skels)
               find /workspace/build-official -maxdepth 4 -type f -name "lib*.so" \
                 ! -path "*/CMakeFiles/*" \
                 -exec cp -L {} /out/ \;
 
-              # Copy NDK libc++_shared.so required by c++_shared STL
               cp -L "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" /out/
 
-              # Strip ARM64 ELF binaries (skip Hexagon DSP ELF skels libggml-htp-*.so)
               for f in /out/*.so; do
                 base="$(basename "$f")"
                 if [[ "$base" == libggml-htp-*.so ]]; then
@@ -118,7 +115,6 @@ jobs:
               echo "=== DT_NEEDED for libmasa_llama_official.so ==="
               "$READELF" -d /out/libmasa_llama_official.so | grep -E "NEEDED|RUNPATH|RPATH" || true
 
-              # Fail fast if any versioned SONAME (.so.N) leaked into DT_NEEDED
               if "$READELF" -d /out/libmasa_llama_official.so | grep -E "NEEDED.*\\.so\\.[0-9]"; then
                 echo "ERROR: Versioned SONAME found in DT_NEEDED (Android jniLibs only supports .so)"
                 exit 1
@@ -183,10 +179,7 @@ jobs:
           git fetch --depth 1 origin pull/32766/head
           git checkout FETCH_HEAD
 
-          # Reuse Snapdragon Android container for consistent Android NDK r29 + CMake + Ninja
           IMAGE=$(python3 ggml/src/ggml-hexagon/toolchain.py image --target android 2>/dev/null || echo "ghcr.io/snapdragon-toolchain/arm64-android:v0.8")
-          echo "Using container for Dory NDK build: ${IMAGE}"
-
           OUT_DIR="$(cd ../../../engine-out/dory && pwd)"
 
           docker run --rm \
@@ -221,15 +214,9 @@ jobs:
               cmake --build /workspace/build-dory --target llama-server -j "$(nproc)"
 
               STRIP="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
-              READELF="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
-
               cp -L /workspace/build-dory/bin/llama-server /out/libmasa_llama_dory.so
               "$STRIP" --strip-unneeded /out/libmasa_llama_dory.so || true
-
-              echo "=== Dory engine staged binary ==="
               ls -lh /out/
-              echo "=== DT_NEEDED for libmasa_llama_dory.so ==="
-              "$READELF" -d /out/libmasa_llama_dory.so | grep -E "NEEDED" || true
             '
 
       - name: Upload Dory engine artifact
@@ -240,10 +227,99 @@ jobs:
           path: engine-out/dory/*.so
           retention-days: 1
 
-  build-apk:
-    name: Assemble Masa Ai APK (arm64-v8a)
+  build-sd-video-engine:
+    name: Build stable-diffusion.cpp (Wan 2.1 / LTX-Video / Wan 2.2 GGUF — Vulkan + CPU)
     runs-on: ubuntu-latest
-    needs: [ build-official-engine, build-dory-engine ]
+    steps:
+      - name: Resolve latest stable-diffusion.cpp commit
+        id: meta
+        run: |
+          SHA=$(git ls-remote https://github.com/leejet/stable-diffusion.cpp.git refs/heads/master | awk '{print $1}')
+          SALT="${{ inputs.rebuild_engines == true && github.run_id || 'v1-vk' }}"
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "cache_key=sdcpp-android-arm64-${SHA}-${SALT}" >> "$GITHUB_OUTPUT"
+          echo "stable-diffusion.cpp master SHA: ${SHA}"
+
+      - name: Restore cached sd-cli binary
+        id: cache-sd
+        uses: actions/cache@v4
+        with:
+          path: engine-out/sdcpp
+          key: ${{ steps.meta.outputs.cache_key }}
+
+      - name: Build sd-cli for Android ARM64 (Vulkan + CPU)
+        if: steps.cache-sd.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p engine-build/sdcpp engine-out/sdcpp
+          git clone --depth 1 --recursive --shallow-submodules https://github.com/leejet/stable-diffusion.cpp.git engine-build/sdcpp/src
+          cd engine-build/sdcpp/src
+
+          # Stage Khronos Vulkan C + C++ headers for Android arm64 Vulkan compute
+          VK_TAG="v1.4.372"
+          git clone --depth 1 --branch "$VK_TAG" https://github.com/KhronosGroup/Vulkan-Headers.git /tmp/vk-headers
+          git clone --depth 1 --branch "$VK_TAG" https://github.com/KhronosGroup/Vulkan-Hpp.git /tmp/vk-hpp
+          mkdir -p vk-include
+          cp -r /tmp/vk-headers/include/* vk-include/
+          cp -r /tmp/vk-hpp/vulkan/* vk-include/vulkan/
+          rm -rf /tmp/vk-headers /tmp/vk-hpp
+
+          IMAGE="ghcr.io/snapdragon-toolchain/arm64-android:v0.8"
+          OUT_DIR="$(cd ../../../engine-out/sdcpp && pwd)"
+
+          docker run --rm \
+            --platform linux/amd64 \
+            -u "$(id -u):$(id -g)" \
+            -v "$PWD:/workspace" \
+            -v "${OUT_DIR}:/out" \
+            -w /workspace \
+            "${IMAGE}" \
+            bash -euo pipefail -c '
+              VK_LIB="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/34/libvulkan.so"
+              cmake -G Ninja \
+                -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake" \
+                -DANDROID_ABI=arm64-v8a \
+                -DANDROID_PLATFORM=android-34 \
+                -DANDROID_STL=c++_static \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DSD_BUILD_SHARED_LIBS=OFF \
+                -DSD_BUILD_EXAMPLES=ON \
+                -DSD_OPENSSL=OFF \
+                -DSD_WEBP=OFF \
+                -DSD_WEBM=OFF \
+                -DSD_VULKAN=ON \
+                -DVulkan_INCLUDE_DIR=/workspace/vk-include \
+                -DVulkan_LIBRARY="$VK_LIB" \
+                -DGGML_NATIVE=OFF \
+                -DGGML_OPENMP=OFF \
+                -DCMAKE_C_FLAGS="-march=armv8.7a+fp16+dotprod+i8mm -D_GNU_SOURCE" \
+                -DCMAKE_CXX_FLAGS="-march=armv8.7a+fp16+dotprod+i8mm -D_GNU_SOURCE" \
+                -B /workspace/build-sd
+
+              cmake --build /workspace/build-sd --target sd-cli -j "$(nproc)"
+
+              STRIP="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+              READELF="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+
+              cp -L /workspace/build-sd/bin/sd-cli /out/libmasa_sd_cli.so
+              "$STRIP" --strip-unneeded /out/libmasa_sd_cli.so || true
+
+              echo "=== stable-diffusion.cpp staged binary ==="
+              ls -lh /out/
+              "$READELF" -d /out/libmasa_sd_cli.so | grep -E "NEEDED" || true
+            '
+
+      - name: Upload sd-cli video engine artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-sdcpp-arm64
+          path: engine-out/sdcpp/*.so
+          retention-days: 1
+
+  build-apk:
+    name: Assemble Masa Ai v1.4.0 APK (Slimmed + Multi-Engine)
+    runs-on: ubuntu-latest
+    needs: [ build-official-engine, build-dory-engine, build-sd-video-engine ]
     steps:
       - name: Checkout Masa Ai repository
         uses: actions/checkout@v4
@@ -270,24 +346,30 @@ jobs:
           name: engine-dory-arm64
           path: app/src/main/jniLibs/arm64-v8a
 
-      - name: Restore cached Local Dream + NPU Forge + OpenCode native packages
+      - name: Download stable-diffusion.cpp GGUF video engine
+        uses: actions/download-artifact@v4
+        with:
+          name: engine-sdcpp-arm64
+          path: app/src/main/jniLibs/arm64-v8a
+
+      - name: Restore cached Local Dream + DiT + NPU Forge + OpenCode packages
         id: cache-sd-npu
         uses: actions/cache@v4
         with:
           path: |
             .ci-sd-npu-cache
-          key: sd-localdream-v3.0.0a10-npuforge-v1.0.14-opencode-v2.7.0-arm64-v1
+          key: sd-localdream-v3.0.0a10-dit-npuforge-v1.0.14-opencode-v2.7.0-slim-v2
 
-      - name: Fetch and stage Local Dream (v3.0.0-alpha.10 / QAIRT 2.51), NPU Forge (v1.0.14) & OpenCode (v2.7.0)
+      - name: Fetch and stage Local Dream + DiT NPU Video + NPU Forge + OpenCode (Slimmed)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p .ci-sd-npu-cache/jniLibs .ci-sd-npu-cache/assets
 
-          if [ ! -f .ci-sd-npu-cache/jniLibs/libstable_diffusion_core.so ] || [ ! -f .ci-sd-npu-cache/jniLibs/libqnncontextgen.so ] || [ ! -f .ci-sd-npu-cache/jniLibs/libmasa_opencode.so ]; then
+          if [ ! -f .ci-sd-npu-cache/jniLibs/libstable_diffusion_core.so ] || [ ! -f .ci-sd-npu-cache/jniLibs/libdit_engine.so ] || [ ! -f .ci-sd-npu-cache/jniLibs/libqnncontextgen.so ] || [ ! -f .ci-sd-npu-cache/jniLibs/libmasa_opencode.so ]; then
             TMP_DIR=$(mktemp -d)
-            echo "Downloading Local Dream v3.0.0-alpha.10 APK (QAIRT 2.51.0 runtime)..."
+            echo "Downloading Local Dream v3.0.0-alpha.10 APK (QAIRT 2.51.0 + DiT runtime)..."
             curl -fL --retry 3 -o "$TMP_DIR/localdream.apk" \
               "https://github.com/xororz/local-dream/releases/download/v3.0.0-alpha.10/LocalDream_armv8a_3.0.0-alpha.10.apk"
 
@@ -300,15 +382,30 @@ jobs:
               "https://github.com/bd-loser/opencode-bionic/releases/download/v2.7.0/opencode"
             chmod +x ".ci-sd-npu-cache/jniLibs/libmasa_opencode.so"
 
-            # Extract Local Dream core binary + QAIRT 2.51.0 QNN runtime libs + MNN base assets
+            # Extract Local Dream core + DiT NPU video/image engine + QAIRT 2.51.0 QNN & DiT Hexagon runtime libs
             unzip -q -o -j "$TMP_DIR/localdream.apk" "lib/arm64-v8a/libstable_diffusion_core.so" -d .ci-sd-npu-cache/jniLibs/
+            unzip -q -o -j "$TMP_DIR/localdream.apk" "lib/arm64-v8a/libdit_engine.so" -d .ci-sd-npu-cache/jniLibs/ || true
             mkdir -p "$TMP_DIR/ld_assets"
             unzip -q "$TMP_DIR/localdream.apk" "assets/qnnlibs/*" "assets/cvtbase/*" -d "$TMP_DIR/ld_assets"
-            rm -rf .ci-sd-npu-cache/assets/qnnlibs .ci-sd-npu-cache/assets/cvtbase
+            unzip -q "$TMP_DIR/localdream.apk" "assets/ditlibs/*" -d "$TMP_DIR/ld_assets" || true
+
+            # Fallback to Nightmare Mobile if libdit_engine.so wasn't inside localdream.apk
+            if [ ! -f .ci-sd-npu-cache/jniLibs/libdit_engine.so ]; then
+              echo "Fetching libdit_engine.so & ditlibs from Nightmare Mobile v1.6.501..."
+              curl -fL --retry 3 -o "$TMP_DIR/nightmare.apk" \
+                "https://github.com/AbrahamPaulJ/nightmare-mobile/releases/download/v1.6.501/nightmare-1.6.501.apk"
+              unzip -q -o -j "$TMP_DIR/nightmare.apk" "lib/arm64-v8a/libdit_engine.so" -d .ci-sd-npu-cache/jniLibs/ || true
+              unzip -q -o "$TMP_DIR/nightmare.apk" "assets/ditlibs/*" -d "$TMP_DIR/ld_assets" || true
+            fi
+
+            rm -rf .ci-sd-npu-cache/assets/qnnlibs .ci-sd-npu-cache/assets/ditlibs .ci-sd-npu-cache/assets/cvtbase
             cp -r "$TMP_DIR/ld_assets/assets/qnnlibs" .ci-sd-npu-cache/assets/
             cp -r "$TMP_DIR/ld_assets/assets/cvtbase" .ci-sd-npu-cache/assets/
+            if [ -d "$TMP_DIR/ld_assets/assets/ditlibs" ]; then
+              cp -r "$TMP_DIR/ld_assets/assets/ditlibs" .ci-sd-npu-cache/assets/
+            fi
 
-            # Extract NPU Forge QAIRT compiler binaries + QNN libs + graph templates
+            # Extract NPU Forge QAIRT compiler binaries + QNN libs + graph templates (skipping unused 302MB template_sdxl_swap!)
             unzip -q -o -j "$TMP_DIR/npuforge.apk" \
               "lib/arm64-v8a/libQnn*.so" \
               "lib/arm64-v8a/libcompiler_heap.so" \
@@ -326,25 +423,34 @@ jobs:
               "assets/template/*" \
               "assets/template_inpaint/*" \
               "assets/template_sdxl/*" \
-              "assets/template_sdxl_swap/*" \
               "assets/template_swap/*" \
               -d "$TMP_DIR/nf_assets"
             cp -r "$TMP_DIR/nf_assets/assets/"* .ci-sd-npu-cache/assets/
+
+            # Slim obsolete Snapdragon QNN chip skels (V68/V69/V85) while preserving V73 (8 Gen 2), V75 (OnePlus 12 8 Gen 3), V79 (8 Elite), V81!
+            rm -f .ci-sd-npu-cache/jniLibs/*V68* .ci-sd-npu-cache/jniLibs/*V69* .ci-sd-npu-cache/jniLibs/*V85* \
+                  .ci-sd-npu-cache/assets/qnnlibs/*V68* .ci-sd-npu-cache/assets/qnnlibs/*V69* .ci-sd-npu-cache/assets/qnnlibs/*V85* \
+                  .ci-sd-npu-cache/assets/ditlibs/*v68* .ci-sd-npu-cache/assets/ditlibs/*v69* .ci-sd-npu-cache/assets/ditlibs/*v85* || true
+
             rm -rf "$TMP_DIR"
           fi
 
           mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/assets
           cp -n .ci-sd-npu-cache/jniLibs/*.so app/src/main/jniLibs/arm64-v8a/
           cp -r .ci-sd-npu-cache/assets/* app/src/main/assets/
+          # Also drop v85 llama htp skel if pulled from older cache
+          rm -f app/src/main/jniLibs/arm64-v8a/libggml-htp-v85.so || true
 
       - name: Verify staged jniLibs and assets
         run: |
           set -euo pipefail
           ls -lh app/src/main/jniLibs/arm64-v8a/
-          ls -lh app/src/main/assets/
+          du -sh app/src/main/assets/*
           test -f app/src/main/jniLibs/arm64-v8a/libmasa_llama_official.so
           test -f app/src/main/jniLibs/arm64-v8a/libggml-vulkan.so
           test -f app/src/main/jniLibs/arm64-v8a/libstable_diffusion_core.so
+          test -f app/src/main/jniLibs/arm64-v8a/libdit_engine.so
+          test -f app/src/main/jniLibs/arm64-v8a/libmasa_sd_cli.so
           test -f app/src/main/jniLibs/arm64-v8a/libqnncontextgen.so
           test -f app/src/main/jniLibs/arm64-v8a/libtplconv.so
           test -f app/src/main/jniLibs/arm64-v8a/libmasa_opencode.so
@@ -368,12 +474,34 @@ jobs:
           set -euo pipefail
           APK="app/build/outputs/apk/debug/app-debug.apk"
           ls -lh "$APK"
-          unzip -l "$APK" | grep "lib/arm64-v8a/" | head -n 55
-          cp "$APK" MasaAi-v1.3-debug.apk
+          unzip -l "$APK" | grep "lib/arm64-v8a/" | head -n 60
+          cp "$APK" MasaAi-v1.4.0-debug.apk
 
       - name: Upload Masa Ai APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MasaAi-v1.3-debug-apk
-          path: MasaAi-v1.3-debug.apk
+          name: MasaAi-v1.4.0-debug-apk
+          path: MasaAi-v1.4.0-debug.apk
           retention-days: 30
+
+      - name: Publish direct .apk to GitHub Releases (no ZIP extraction needed)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="v1.4.0"
+          TITLE="Masa Ai v1.4.0 — Video Studio (NPU + GGUF), OpenCode Auto-Login, Local Dream Pro & Slim APK"
+          NOTES="تحديث Masa Ai v1.4.0 (ملف APK مباشر بدون ضغط ZIP):
+- استوديو الفيديو المحلي متعدد النماذج: محرك Hexagon NPU (FastWan2.2 TI2V 5B عبر libdit_engine.so) + محرك GGUF الشامل (Wan 2.1 1.3B / LTX-Video 2B 0.9.8 Distilled / Wan 2.2 عبر stable-diffusion.cpp Vulkan+CPU)
+- إصلاح OpenCode: ربط تلقائي للجلسة وتجاوز شاشة «رابط الإقران» بالكامل
+- ترقية Local Dream: إصلاح تغيير الأبعاد + 11 خياراً للأبعاد + صورة-إلى-صورة (img2img) + جميع الـ 9 Schedulers الحديثة
+- تحسين سرعة Vulkan GPU (MMVQ + Flash Attention + Q8_0 KV) ووضع OpenCL منخفض الذاكرة
+- استكمال المحادثة (أكمل) بعد امتلاء السياق ورفعه من الإعدادات دون إعادة توليد
+- إصلاح معاينة الكود بملء المساحة + تقليص حجم التطبيق (~130-160 MB أقل)"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" MasaAi-v1.4.0-debug.apk --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
+          else
+            gh release create "$TAG" MasaAi-v1.4.0-debug.apk --title "$TITLE" --notes "$NOTES"
+          fi

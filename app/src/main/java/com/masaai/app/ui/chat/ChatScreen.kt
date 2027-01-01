@@ -866,6 +866,14 @@ private fun MessageBubble(
                 }
                 if (isLastAssistant && !isGenerating) {
                     TextButton(
+                        onClick = onResume,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp), tint = MasaColors.GoldSecondary)
+                        Spacer(Modifier.width(3.dp))
+                        Text("أكمل", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MasaColors.GoldSecondary)
+                    }
+                    TextButton(
                         onClick = onRegenerate,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     ) {

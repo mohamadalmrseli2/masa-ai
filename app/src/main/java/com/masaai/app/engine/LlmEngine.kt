@@ -45,6 +45,7 @@ data class StreamChunk(
     val promptTokens: Int = 0,
     val completionTokens: Int = 0,
     val finished: Boolean = false,
+    val finishReason: String? = null,
 )
 
 data class BenchmarkRunOutput(

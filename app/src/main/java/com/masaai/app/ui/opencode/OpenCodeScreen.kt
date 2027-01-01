@@ -213,6 +213,9 @@ fun OpenCodeScreen(
         // Main body: Embedded live OpenCode WebView when RUNNING, or sleek Setup/Launch view when STOPPED/STARTING/ERROR
         if (openCodeSnap.state == OpenCodeState.RUNNING && !openCodeSnap.serverUrl.isNullOrBlank()) {
             val url = openCodeSnap.serverUrl!!
+            val port = openCodeSnap.port
+            val sessionToken = openCodeSnap.sessionToken
+            val serverPassword = openCodeSnap.serverPassword.orEmpty()
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -222,6 +225,10 @@ fun OpenCodeScreen(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
                         WebView(ctx).apply {
+                            layoutParams = android.view.ViewGroup.LayoutParams(
+                                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                            )
                             isFocusable = true
                             isFocusableInTouchMode = true
                             settings.javaScriptEnabled = true
@@ -230,16 +237,31 @@ fun OpenCodeScreen(
                             settings.allowFileAccess = true
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                             settings.useWideViewPort = true
-                            settings.loadWithOverviewMode = true
-                            webViewClient = WebViewClient()
+                            settings.loadWithOverviewMode = false
+                            syncOpenCodeCookies(this, port, sessionToken)
+                            webViewClient = object : WebViewClient() {
+                                override fun onReceivedHttpAuthRequest(
+                                    view: WebView?,
+                                    handler: android.webkit.HttpAuthHandler?,
+                                    host: String?,
+                                    realm: String?,
+                                ) {
+                                    if (host == "127.0.0.1" || host == "localhost") {
+                                        handler?.proceed("opencode", serverPassword)
+                                    } else {
+                                        super.onReceivedHttpAuthRequest(view, handler, host, realm)
+                                    }
+                                }
+                            }
                             webChromeClient = WebChromeClient()
                             loadUrl(url)
                         }
                     },
                     update = { webView ->
-                        val tag = "${url}_$webReloadTick"
+                        val tag = "${url}_${sessionToken}_$webReloadTick"
                         if (webView.tag != tag) {
                             webView.tag = tag
+                            syncOpenCodeCookies(webView, port, sessionToken)
                             webView.loadUrl(url)
                         }
                     },
@@ -480,5 +502,30 @@ fun OpenCodeScreen(
                 TextButton(onClick = { showApiKeysDialog = false }) { Text("إلغاء") }
             },
         )
+    }
+}
+
+private fun syncOpenCodeCookies(webView: WebView, port: Int, sessionToken: String?) {
+    runCatching {
+        val cm = android.webkit.CookieManager.getInstance()
+        cm.setAcceptCookie(true)
+        cm.setAcceptThirdPartyCookies(webView, true)
+        val origins = listOf("http://127.0.0.1:$port", "http://localhost:$port")
+        val expiredAttrs = "=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+        for (origin in origins) {
+            cm.setCookie(origin, "opencode_session$expiredAttrs")
+            cm.setCookie(origin, "opencode_session_$port$expiredAttrs")
+            cm.getCookie(origin)?.split(";")?.forEach { part ->
+                val name = part.substringBefore('=').trim()
+                if (name == "opencode_session" || name.startsWith("opencode_session_")) {
+                    cm.setCookie(origin, "$name$expiredAttrs")
+                }
+            }
+            if (!sessionToken.isNullOrBlank()) {
+                cm.setCookie(origin, "opencode_session_$port=$sessionToken; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax")
+                cm.setCookie(origin, "opencode_session=$sessionToken; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax")
+            }
+        }
+        cm.flush()
     }
 }

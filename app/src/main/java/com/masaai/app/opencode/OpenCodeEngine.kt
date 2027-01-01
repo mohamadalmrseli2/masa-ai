@@ -35,6 +35,8 @@ data class OpenCodeSnapshot(
     val state: OpenCodeState = OpenCodeState.STOPPED,
     val port: Int = 0,
     val serverUrl: String? = null,
+    val sessionToken: String? = null,
+    val serverPassword: String? = null,
     val activeWorkspaceName: String = "masa-project",
     val activeWorkspacePath: String = "",
     val availableWorkspaces: List<String> = listOf("masa-project"),
@@ -46,8 +48,8 @@ data class OpenCodeSnapshot(
 /**
  * Runs the native Android Bionic ARM64 OpenCode binary (libmasa_opencode.so) as a local
  * headless server (`opencode serve --hostname 127.0.0.1 --port <port>`) serving its
- * built-in interactive Web UI inside Masa Ai, automatically wired to Masa Ai's local
- * OpenAI-compatible GGUF server plus optional external API providers.
+ * built-in interactive Web UI inside Masa Ai, automatically paired and wired to Masa Ai's
+ * local OpenAI-compatible GGUF server plus optional external API providers.
  */
 class OpenCodeEngine(
     private val context: Context,
@@ -73,6 +75,16 @@ class OpenCodeEngine(
 
     fun isBinaryAvailable(): Boolean =
         File(context.applicationInfo.nativeLibraryDir, BINARY_NAME).exists()
+
+    private fun getOrCreateServerPassword(): String {
+        val existing = prefs.getString("server_password", null)
+        if (!existing.isNullOrBlank()) return existing
+        val bytes = ByteArray(18)
+        java.security.SecureRandom().nextBytes(bytes)
+        val generated = bytes.joinToString("") { "%02x".format(it) }
+        prefs.edit().putString("server_password", generated).apply()
+        return generated
+    }
 
     fun loadApiKeys(): OpenCodeApiKeys = OpenCodeApiKeys(
         openAiKey = prefs.getString("openai_key", "").orEmpty(),
@@ -162,6 +174,7 @@ class OpenCodeEngine(
                 activeLocalModelName = activeLocalModelName,
             )
 
+            val serverPassword = getOrCreateServerPassword()
             val port = ServerSocket(0).use { it.localPort }
             val cmd = listOf(
                 bin.absolutePath,
@@ -175,6 +188,8 @@ class OpenCodeEngine(
                 state = OpenCodeState.STARTING,
                 port = port,
                 serverUrl = null,
+                sessionToken = null,
+                serverPassword = serverPassword,
                 activeWorkspacePath = workspaceDir.absolutePath,
                 linkedLocalModel = activeLocalModelName,
                 recentLogs = emptyList(),
@@ -186,6 +201,7 @@ class OpenCodeEngine(
             val nativeDir = context.applicationInfo.nativeLibraryDir
             val xdgConfig = File(homeDir, ".config").apply { mkdirs() }
             val xdgData = File(homeDir, ".local/share").apply { mkdirs() }
+            val xdgState = File(homeDir, ".local/state").apply { mkdirs() }
             val xdgCache = File(homeDir, ".cache").apply { mkdirs() }
             tmpDir.mkdirs()
 
@@ -199,11 +215,21 @@ class OpenCodeEngine(
                     env["BUN_TMPDIR"] = tmpDir.absolutePath
                     env["XDG_CONFIG_HOME"] = xdgConfig.absolutePath
                     env["XDG_DATA_HOME"] = xdgData.absolutePath
+                    env["XDG_STATE_HOME"] = xdgState.absolutePath
                     env["XDG_CACHE_HOME"] = xdgCache.absolutePath
                     env["OPENCODE_CONFIG_DIR"] = configDir.absolutePath
+                    env["OPENCODE_SERVER_USERNAME"] = "opencode"
+                    env["OPENCODE_SERVER_PASSWORD"] = serverPassword
                     env["OPENCODE_FILEWATCHER_DISABLE"] = "1"
+                    env["OPENCODE_DISABLE_FILEWATCHER"] = "1"
+                    env["OPENCODE_DISABLE_AUTOUPDATE"] = "1"
+                    env["OPENCODE_ANDROID_SUPERVISED"] = "1"
                     env["TERM"] = "xterm-256color"
-                    env["LD_LIBRARY_PATH"] = "$nativeDir:/system/lib64:/vendor/lib64"
+                    env["COLORTERM"] = "truecolor"
+                    env["LANG"] = "C.UTF-8"
+                    env["LC_ALL"] = "C.UTF-8"
+                    env.remove("LD_LIBRARY_PATH")
+                    env.remove("LD_PRELOAD")
                     env["PATH"] = "$nativeDir:/system/bin:/vendor/bin"
                     if (keys.openAiKey.isNotBlank()) env["OPENAI_API_KEY"] = keys.openAiKey
                     if (keys.anthropicKey.isNotBlank()) env["ANTHROPIC_API_KEY"] = keys.anthropicKey
@@ -243,11 +269,11 @@ class OpenCodeEngine(
                     _snapshot.value = _snapshot.value.copy(state = OpenCodeState.ERROR, errorMessage = msg)
                     return@withContext Result.failure(IllegalStateException(msg))
                 }
-                if (isPortListening(port)) {
+                if (probeHttpReady(port, serverPassword) || isPortListening(port)) {
                     ready = true
                     break
                 }
-                delay(350L)
+                delay(300L)
             }
 
             if (!ready) {
@@ -257,14 +283,24 @@ class OpenCodeEngine(
                 return@withContext Result.failure(IllegalStateException(msg))
             }
 
-            val url = "http://127.0.0.1:$port"
+            // Wait briefly for HTTP routes to settle, then auto-pair & warm workspace so WebView opens straight into chat!
+            delay(250L)
+            val mintedToken = mintSessionToken(port, serverPassword)
+            warmDefaultWorkspace(port, serverPassword, workspaceDir)
+
+            val url = "http://127.0.0.1:$port/"
             _snapshot.value = _snapshot.value.copy(
                 state = OpenCodeState.RUNNING,
                 port = port,
                 serverUrl = url,
+                sessionToken = mintedToken,
+                serverPassword = serverPassword,
                 errorMessage = null,
             )
-            logStore.log("OPENCODE", "OpenCode جاهز على $url")
+            logStore.log(
+                "OPENCODE",
+                "OpenCode جاهز على $url (جلسة تلقائية=${if (!mintedToken.isNullOrBlank()) "مفعّلة ✓" else "Basic Auth"})",
+            )
             Result.success(url)
         }
     }
@@ -277,10 +313,120 @@ class OpenCodeEngine(
                     state = OpenCodeState.STOPPED,
                     port = 0,
                     serverUrl = null,
+                    sessionToken = null,
                     errorMessage = null,
                 )
                 logStore.log("OPENCODE", "تم إيقاف OpenCode.")
             }
+        }
+    }
+
+    private fun basicAuthHeader(password: String): String {
+        val raw = "opencode:$password".toByteArray(Charsets.UTF_8)
+        return "Basic " + android.util.Base64.encodeToString(raw, android.util.Base64.NO_WRAP)
+    }
+
+    private fun probeHttpReady(port: Int, password: String): Boolean {
+        var conn: java.net.HttpURLConnection? = null
+        return try {
+            conn = (java.net.URL("http://127.0.0.1:$port/api/info").openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 400
+                readTimeout = 800
+                instanceFollowRedirects = false
+                setRequestProperty("Authorization", basicAuthHeader(password))
+                setRequestProperty("Accept", "application/json")
+            }
+            conn.responseCode in 200..499
+        } catch (_: Throwable) {
+            false
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /**
+     * Exchanges the deterministic Basic-Auth password for an HttpOnly WebView session cookie token
+     * via POST /api/pair -> GET /auth/connect/:code so the UI opens directly without any pairing prompt.
+     */
+    private fun mintSessionToken(port: Int, password: String): String? {
+        repeat(3) { attempt ->
+            var pairConn: java.net.HttpURLConnection? = null
+            var connectConn: java.net.HttpURLConnection? = null
+            try {
+                pairConn = (java.net.URL("http://127.0.0.1:$port/api/pair").openConnection() as java.net.HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 1500
+                    readTimeout = 2500
+                    doOutput = true
+                    setRequestProperty("Authorization", basicAuthHeader(password))
+                    setRequestProperty("Accept", "application/json")
+                    setFixedLengthStreamingMode(0)
+                }
+                if (pairConn.responseCode == 200) {
+                    val body = pairConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val code = runCatching { JSONObject(body).optString("code", "") }.getOrDefault("")
+                    if (code.isNotBlank()) {
+                        connectConn = (java.net.URL("http://127.0.0.1:$port/auth/connect/$code").openConnection() as java.net.HttpURLConnection).apply {
+                            requestMethod = "GET"
+                            connectTimeout = 1500
+                            readTimeout = 2500
+                            instanceFollowRedirects = false
+                            setRequestProperty("Accept", "application/json")
+                        }
+                        if (connectConn.responseCode == 200) {
+                            val tokenBody = connectConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                            val token = runCatching { JSONObject(tokenBody).optString("token", "") }.getOrDefault("")
+                            if (token.isNotBlank()) return token
+                        }
+                        extractSessionCookie(connectConn, port)?.let { return it }
+                    }
+                }
+            } catch (_: Throwable) {
+                // Retry briefly while server warms up
+            } finally {
+                pairConn?.disconnect()
+                connectConn?.disconnect()
+            }
+            if (attempt < 2) Thread.sleep(250L)
+        }
+        return null
+    }
+
+    private fun extractSessionCookie(conn: java.net.HttpURLConnection, port: Int): String? {
+        val portName = "opencode_session_$port"
+        conn.headerFields?.forEach { (key, values) ->
+            if (!key.equals("set-cookie", ignoreCase = true)) return@forEach
+            values.orEmpty().forEach { header ->
+                val pair = header.substringBefore(';')
+                val eq = pair.indexOf('=')
+                if (eq > 0) {
+                    val name = pair.substring(0, eq).trim()
+                    if (name == "opencode_session" || name == portName || name.startsWith("opencode_session_")) {
+                        val value = pair.substring(eq + 1).trim()
+                        if (value.isNotEmpty()) return value
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun warmDefaultWorkspace(port: Int, password: String, workspaceDir: File) {
+        var conn: java.net.HttpURLConnection? = null
+        try {
+            val encoded = java.net.URLEncoder.encode(workspaceDir.absolutePath, "UTF-8")
+            conn = (java.net.URL("http://127.0.0.1:$port/api/location?location%5Bdirectory%5D=$encoded").openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 1500
+                readTimeout = 2500
+                setRequestProperty("Authorization", basicAuthHeader(password))
+                setRequestProperty("Accept", "application/json")
+            }
+            conn.responseCode
+        } catch (_: Throwable) {
+        } finally {
+            conn?.disconnect()
         }
     }
 

@@ -13,8 +13,8 @@ android {
         applicationId = "com.masaai.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.3.0"
+        versionCode = 6
+        versionName = "1.4.0"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -65,6 +65,8 @@ android {
             keepDebugSymbols += "**/libggml-htp-*.so"
             keepDebugSymbols += "**/libggml-vulkan.so"
             keepDebugSymbols += "**/libstable_diffusion_core.so"
+            keepDebugSymbols += "**/libdit_engine.so"
+            keepDebugSymbols += "**/libmasa_sd_cli.so"
             keepDebugSymbols += "**/libtplconv.so"
             keepDebugSymbols += "**/libcomponentconv.so"
             keepDebugSymbols += "**/libzstdpatch.so"

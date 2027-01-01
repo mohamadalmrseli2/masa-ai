@@ -334,15 +334,15 @@ fun MasaMainApp(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             FilterChip(
                                 selected = imageSubTab == 0,
                                 onClick = { imageSubTab = 0 },
                                 label = {
                                     Text(
-                                        "Local Dream (توليد الصور)",
+                                        "صور (Local Dream)",
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -356,7 +356,21 @@ fun MasaMainApp(
                                 onClick = { imageSubTab = 1 },
                                 label = {
                                     Text(
-                                        "NPU Forge (تحويل QNN)",
+                                        "فيديو (AI Video)",
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                colors = subTabChipColors,
+                                modifier = Modifier.weight(1f),
+                            )
+                            FilterChip(
+                                selected = imageSubTab == 2,
+                                onClick = { imageSubTab = 2 },
+                                label = {
+                                    Text(
+                                        "NPU Forge",
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -367,10 +381,10 @@ fun MasaMainApp(
                             )
                         }
                         Box(modifier = Modifier.weight(1f)) {
-                            if (imageSubTab == 0) {
-                                LocalDreamScreen(viewModel = viewModel)
-                            } else {
-                                NpuForgeScreen(
+                            when (imageSubTab) {
+                                0 -> LocalDreamScreen(viewModel = viewModel)
+                                1 -> com.masaai.app.ui.videogen.VideoGenScreen(viewModel = viewModel)
+                                else -> NpuForgeScreen(
                                     viewModel = viewModel,
                                     onSwitchToLocalDream = { imageSubTab = 0 },
                                 )
