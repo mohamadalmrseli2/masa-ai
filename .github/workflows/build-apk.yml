@@ -492,16 +492,18 @@ jobs:
           set -euo pipefail
           TAG="v1.4.0"
           TITLE="Masa Ai v1.4.0 — Video Studio (NPU + GGUF), OpenCode Auto-Login, Local Dream Pro & Slim APK"
-          NOTES="تحديث Masa Ai v1.4.0 (ملف APK مباشر بدون ضغط ZIP):
-- استوديو الفيديو المحلي متعدد النماذج: محرك Hexagon NPU (FastWan2.2 TI2V 5B عبر libdit_engine.so) + محرك GGUF الشامل (Wan 2.1 1.3B / LTX-Video 2B 0.9.8 Distilled / Wan 2.2 عبر stable-diffusion.cpp Vulkan+CPU)
-- إصلاح OpenCode: ربط تلقائي للجلسة وتجاوز شاشة «رابط الإقران» بالكامل
-- ترقية Local Dream: إصلاح تغيير الأبعاد + 11 خياراً للأبعاد + صورة-إلى-صورة (img2img) + جميع الـ 9 Schedulers الحديثة
-- تحسين سرعة Vulkan GPU (MMVQ + Flash Attention + Q8_0 KV) ووضع OpenCL منخفض الذاكرة
-- استكمال المحادثة (أكمل) بعد امتلاء السياق ورفعه من الإعدادات دون إعادة توليد
-- إصلاح معاينة الكود بملء المساحة + تقليص حجم التطبيق (~130-160 MB أقل)"
+          cat <<'EOF' > release_notes.md
+          تحديث Masa Ai v1.4.0 (ملف APK مباشر بدون ضغط ZIP):
+          - استوديو الفيديو المحلي متعدد النماذج: محرك Hexagon NPU (FastWan2.2 TI2V 5B عبر libdit_engine.so) + محرك GGUF الشامل (Wan 2.1 1.3B / LTX-Video 2B 0.9.8 Distilled / Wan 2.2 عبر stable-diffusion.cpp Vulkan+CPU)
+          - إصلاح OpenCode: ربط تلقائي للجلسة وتجاوز شاشة «رابط الإقران» بالكامل
+          - ترقية Local Dream: إصلاح تغيير الأبعاد + 11 خياراً للأبعاد + صورة-إلى-صورة (img2img) + جميع الـ 9 Schedulers الحديثة
+          - تحسين سرعة Vulkan GPU (MMVQ + Flash Attention + Q8_0 KV) ووضع OpenCL منخفض الذاكرة
+          - استكمال المحادثة (أكمل) بعد امتلاء السياق ورفعه من الإعدادات دون إعادة توليد
+          - إصلاح معاينة الكود بملء المساحة + تقليص حجم التطبيق (~130-160 MB أقل)
+          EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" MasaAi-v1.4.0-debug.apk --clobber
-            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
+            gh release edit "$TAG" --title "$TITLE" --notes-file release_notes.md
           else
-            gh release create "$TAG" MasaAi-v1.4.0-debug.apk --title "$TITLE" --notes "$NOTES"
+            gh release create "$TAG" MasaAi-v1.4.0-debug.apk --title "$TITLE" --notes-file release_notes.md
           fi
