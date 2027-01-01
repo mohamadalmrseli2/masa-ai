@@ -6,6 +6,7 @@ import com.masaai.app.data.ModelRepository
 import com.masaai.app.engine.LlamaServerEngine
 import com.masaai.app.engine.LlmEngine
 import com.masaai.app.imagegen.LocalDreamEngine
+import com.masaai.app.opencode.OpenCodeEngine
 import com.masaai.app.server.LocalOpenAiProxyServer
 import com.masaai.app.system.BackupManager
 import com.masaai.app.system.CrashAndLogStore
@@ -48,6 +49,11 @@ class MasaAppContainer(application: Application) {
             // Strictly enforce one heavy engine in memory: unload LLM before starting Stable Diffusion NPU/CPU
             engine.unloadModel()
         },
+    )
+
+    val openCodeEngine = OpenCodeEngine(
+        context = application,
+        logStore = logStore,
     )
 
     val localServer = LocalOpenAiProxyServer(

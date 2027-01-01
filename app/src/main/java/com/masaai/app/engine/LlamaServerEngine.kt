@@ -115,6 +115,7 @@ class LlamaServerEngine(
                 if (id.equals("Available devices", true)) continue
                 val backend = when {
                     id.contains("HTP", true) || desc.contains("Hexagon", true) -> BackendChoice.HEXAGON
+                    id.contains("Vulkan", true) || desc.contains("Vulkan", true) -> BackendChoice.VULKAN
                     id.contains("OpenCL", true) || desc.contains("Adreno", true) || desc.contains("OpenCL", true) -> BackendChoice.OPENCL
                     id.equals("CPU", true) -> BackendChoice.CPU
                     else -> continue
@@ -200,18 +201,29 @@ class LlamaServerEngine(
                 firstAttempt = safeAttempt
             }
 
-            // If OpenCL or Hexagon hit memory/IOVA pressure at high ngl, retry once with conservative partial offload before falling back to CPU
-            if ((requestedBackend == BackendChoice.OPENCL || requestedBackend == BackendChoice.HEXAGON) &&
-                model.settings.gpuLayers > 16
+            // If Vulkan, OpenCL, or Hexagon hit memory/IOVA pressure at high ngl, retry with conservative partial offload before falling back to CPU
+            if ((requestedBackend == BackendChoice.VULKAN ||
+                    requestedBackend == BackendChoice.OPENCL ||
+                    requestedBackend == BackendChoice.HEXAGON) &&
+                model.settings.gpuLayers > 10
             ) {
-                val partialLayers = if (model.layerCount > 8) (model.layerCount / 2).coerceIn(12, 24) else 16
+                val partialLayers = when {
+                    requestedBackend == BackendChoice.OPENCL -> if (model.layerCount > 8) (model.layerCount / 3).coerceIn(8, 16) else 12
+                    model.layerCount > 8 -> (model.layerCount / 2).coerceIn(12, 24)
+                    else -> 16
+                }
                 logStore.log(
                     "ENGINE",
-                    "إعادة محاولة ${requestedBackend.labelAr} بتفريغ جزئي للطبقات (ngl=$partialLayers) لتفادي ضغط الذاكرة...",
+                    "إعادة محاولة ${requestedBackend.labelAr} بتفريغ جزئي للطبقات (ngl=$partialLayers, KV=Q8_0) لتفادي ضغط الذاكرة...",
                     level = "WARN",
                 )
                 stopProcessLocked(intentional = true)
-                val partialModel = model.copy(settings = model.settings.copy(gpuLayers = partialLayers))
+                val partialModel = model.copy(
+                    settings = model.settings.copy(
+                        gpuLayers = partialLayers,
+                        kvCacheQuant = if (model.settings.kvCacheQuant == "F16") "Q8_0" else model.settings.kvCacheQuant,
+                    ),
+                )
                 val partialAttempt = startProcessAndWaitHealth(
                     model = partialModel,
                     engineId = resolvedEngine,
@@ -226,7 +238,7 @@ class LlamaServerEngine(
                 firstAttempt = partialAttempt
             }
 
-            // Automatic fallback to CPU if OpenCL or Hexagon failed (per SPEC), unless disabled for explicit benchmark
+            // Automatic fallback to CPU if Vulkan, OpenCL, or Hexagon failed (per SPEC), unless disabled for explicit benchmark
             if (allowCpuFallback && requestedBackend != BackendChoice.CPU) {
                 val failureReason = firstAttempt.exceptionOrNull()?.message ?: "تعذّر تهيئة الخلفية"
                 val notice = "فشل تشغيل ${requestedBackend.labelAr} ($failureReason) — تم الرجوع تلقائياً إلى CPU."
@@ -292,8 +304,9 @@ class LlamaServerEngine(
 
     private fun pickDefaultAutoBackend(devices: List<DetectedDevice>): BackendChoice {
         return when {
-            devices.any { it.backend == BackendChoice.OPENCL } -> BackendChoice.OPENCL
             devices.any { it.backend == BackendChoice.HEXAGON } -> BackendChoice.HEXAGON
+            devices.any { it.backend == BackendChoice.VULKAN } -> BackendChoice.VULKAN
+            devices.any { it.backend == BackendChoice.OPENCL } -> BackendChoice.OPENCL
             else -> BackendChoice.CPU
         }
     }
@@ -492,6 +505,16 @@ class LlamaServerEngine(
                 }
                 args += listOf("-ngl", "0")
             }
+            BackendChoice.VULKAN -> {
+                val devId = devices.firstOrNull { it.backend == BackendChoice.VULKAN }?.id ?: "Vulkan0"
+                if (helpText.contains("--device")) {
+                    args += listOf("--device", devId)
+                }
+                if (helpText.contains("--no-mmap")) {
+                    args += "--no-mmap"
+                }
+                args += listOf("-ngl", s.gpuLayers.coerceIn(0, 999).toString())
+            }
             BackendChoice.OPENCL -> {
                 val devId = devices.firstOrNull { it.backend == BackendChoice.OPENCL }?.id ?: "GPUOpenCL"
                 if (helpText.contains("--device")) {
@@ -519,6 +542,33 @@ class LlamaServerEngine(
             }
             BackendChoice.AUTO -> {
                 args += listOf("-ngl", s.gpuLayers.coerceIn(0, 999).toString())
+            }
+        }
+
+        // MoE (Mixture-of-Experts) expert offloading to CPU so large MoE models run smoothly inside 12 GB RAM
+        if (backend != BackendChoice.CPU) {
+            if (s.moeCpuLayers > 0 && helpText.contains("--n-cpu-moe")) {
+                args += listOf("--n-cpu-moe", s.moeCpuLayers.coerceIn(1, 128).toString())
+            } else if (s.moeCpuOffload) {
+                when {
+                    helpText.contains("--cpu-moe") -> args += "--cpu-moe"
+                    helpText.contains("-ot,") || helpText.contains("--override-tensor") -> {
+                        args += listOf("-ot", ".ffn_.*_exps.=CPU")
+                    }
+                }
+            }
+        }
+
+        // Flash Attention & KV Cache Quantization (Q8_0 / Q4_0 save massive RAM on long contexts & MoE models)
+        val wantKvQuant = s.kvCacheQuant.equals("Q8_0", true) || s.kvCacheQuant.equals("Q4_0", true)
+        if ((s.flashAttention || wantKvQuant) && (helpText.contains("--flash-attn") || helpText.contains("-fa,"))) {
+            args += listOf("-fa", "on")
+        }
+        if (wantKvQuant && helpText.contains("--cache-type-k")) {
+            val kvType = s.kvCacheQuant.lowercase()
+            args += listOf("--cache-type-k", kvType)
+            if (helpText.contains("--cache-type-v")) {
+                args += listOf("--cache-type-v", kvType)
             }
         }
 

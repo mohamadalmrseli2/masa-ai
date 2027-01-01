@@ -20,6 +20,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -118,17 +119,28 @@ fun ThinkingCollapsibleCard(
 fun MarkdownContent(
     markdown: String,
     onCodeCopied: () -> Unit = {},
+    onPreviewCode: ((CodePreviewPayload) -> Unit)? = null,
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
+    val siblingCodeBlocks = remember(blocks) {
+        blocks.filterIsInstance<MdBlock.CodeBlock>().map { it.language to it.code }
+    }
     val clipboard = LocalClipboardManager.current
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         blocks.forEach { block ->
             when (block) {
                 is MdBlock.CodeBlock -> {
+                    val canPreview = onPreviewCode != null && isPreviewableCode(block.language, block.code)
                     CodeBlockCard(
                         language = block.language,
                         code = block.code,
+                        canPreview = canPreview,
+                        onPreview = if (canPreview) {
+                            { onPreviewCode?.invoke(buildPreviewPayload(block.language, block.code, siblingCodeBlocks)) }
+                        } else {
+                            null
+                        },
                         onCopy = {
                             clipboard.setText(AnnotatedString(block.code))
                             onCodeCopied()
@@ -155,6 +167,8 @@ fun MarkdownContent(
 private fun CodeBlockCard(
     language: String,
     code: String,
+    canPreview: Boolean,
+    onPreview: (() -> Unit)?,
     onCopy: () -> Unit,
 ) {
     val highlighted = remember(code, language) { highlightCodeSyntax(code, language) }
@@ -180,24 +194,58 @@ private fun CodeBlockCard(
                         color = MasaColors.CyanPrimary,
                     )
                     Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(onClick = onCopy)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.ContentCopy,
-                            contentDescription = "نسخ الكود",
-                            tint = MasaColors.TextSecondary,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = "نسخ",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MasaColors.TextSecondary,
-                        )
+                        if (canPreview && onPreview != null) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MasaColors.CyanPrimary.copy(alpha = 0.18f),
+                                border = BorderStroke(1.dp, MasaColors.CyanPrimary.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(onClick = onPreview),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Visibility,
+                                        contentDescription = "معاينة الكود",
+                                        tint = MasaColors.CyanPrimary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = "معاينة حية",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MasaColors.CyanPrimary,
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(onClick = onCopy)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ContentCopy,
+                                contentDescription = "نسخ الكود",
+                                tint = MasaColors.TextSecondary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "نسخ",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MasaColors.TextSecondary,
+                            )
+                        }
                     }
                 }
                 SelectionContainer {

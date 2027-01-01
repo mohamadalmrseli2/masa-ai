@@ -68,6 +68,9 @@ class ModelRepository(
         val isDory = parsed.capabilities.isDory
         val defaultCtx = parsed.contextLength.coerceAtMost(8192).coerceAtLeast(2048)
 
+        val isMoe = parsed.capabilities.isMoe
+        val isLargeMoe = isMoe && targetFile.length() > 4_500_000_000L
+
         val initialSettings = ModelSettings(
             engineChoice = if (isDory) EngineChoice.DORY else EngineChoice.AUTO,
             backendChoice = if (isDory) BackendChoice.CPU else BackendChoice.AUTO,
@@ -76,6 +79,9 @@ class ModelRepository(
             contextSize = defaultCtx.coerceAtMost(4096),
             doryLoops = 2,
             thinkingMode = if (parsed.capabilities.supportsThinking) ThinkingMode.MEDIUM else ThinkingMode.OFF,
+            moeCpuOffload = isLargeMoe,
+            flashAttention = true,
+            kvCacheQuant = if (isMoe) "Q8_0" else "F16",
         )
 
         val model = ImportedModel(

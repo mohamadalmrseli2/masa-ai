@@ -46,6 +46,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -322,7 +323,7 @@ fun ModelsScreen(
                     val choices = if (model.capabilities.isDory) {
                         listOf(BackendChoice.CPU)
                     } else {
-                        listOf(BackendChoice.CPU, BackendChoice.OPENCL, BackendChoice.HEXAGON)
+                        listOf(BackendChoice.HEXAGON, BackendChoice.VULKAN, BackendChoice.OPENCL, BackendChoice.CPU)
                     }
                     choices.forEach { backend ->
                         OutlinedButton(
@@ -428,7 +429,24 @@ private fun ModelItemCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (caps.isMoe) {
+                    val moeLabel = if (caps.expertCount > 0 && caps.expertUsedCount > 0) {
+                        "MoE (${caps.expertCount}×${caps.expertUsedCount})"
+                    } else {
+                        "MoE"
+                    }
+                    CapabilityChip(moeLabel, MasaColors.GoldSecondary)
+                }
                 if (caps.isDory) CapabilityChip("Dory2 (Loops=${model.settings.doryLoops})", MasaColors.GoldSecondary)
+                if (model.settings.moeCpuOffload || model.settings.moeCpuLayers > 0) {
+                    CapabilityChip(
+                        if (model.settings.moeCpuLayers > 0) "CPU-MoE (${model.settings.moeCpuLayers})" else "CPU-MoE",
+                        MasaColors.CyanPrimary,
+                    )
+                }
+                if (model.settings.kvCacheQuant != "F16") {
+                    CapabilityChip("KV ${model.settings.kvCacheQuant}", MasaColors.Success)
+                }
                 if (caps.supportsThinking) CapabilityChip("تفكير: ${model.settings.thinkingMode.labelAr}", MasaColors.CyanPrimary)
                 if (caps.supportsTools) CapabilityChip("أدوات", MasaColors.CyanPrimary)
                 if (model.hasLinkedMmproj) {
@@ -572,6 +590,10 @@ private fun ModelSettingsDialog(
     var doryLoops by remember { mutableIntStateOf(init.doryLoops) }
     var thinkingMode by remember { mutableStateOf(init.thinkingMode) }
     var systemPrompt by remember { mutableStateOf(init.systemPrompt) }
+    var moeCpuOffload by remember { mutableStateOf(init.moeCpuOffload) }
+    var moeCpuLayers by remember { mutableIntStateOf(init.moeCpuLayers) }
+    var flashAttention by remember { mutableStateOf(init.flashAttention) }
+    var kvCacheQuant by remember { mutableStateOf(init.kvCacheQuant) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -631,6 +653,64 @@ private fun ModelSettingsDialog(
                         }
                     }
                 }
+
+                HorizontalDivider(color = MasaColors.Border)
+
+                // MoE & Memory Engine Controls
+                Text(
+                    text = if (model.capabilities.isMoe) "محرك نماذج MoE وإدارة الذاكرة (تم اكتشاف MoE ✓)" else "محرك MoE وإدارة الذاكرة",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MasaColors.GoldSecondary,
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("تفريغ خبراء MoE إلى المعالج (--cpu-moe)", style = MaterialTheme.typography.labelMedium, color = MasaColors.TextPrimary)
+                        Text("يبقي طبقات الانتباه على GPU/NPU وخبراء MoE على CPU لتشغيل نماذج ضخمة داخل 12 GB RAM.", style = MaterialTheme.typography.labelSmall, color = MasaColors.TextSecondary)
+                    }
+                    Switch(checked = moeCpuOffload, onCheckedChange = { moeCpuOffload = it })
+                }
+
+                Text(
+                    text = if (moeCpuLayers == 0) "طبقات خبراء MoE على CPU (--n-cpu-moe): تلقائي" else "طبقات خبراء MoE على CPU (--n-cpu-moe): $moeCpuLayers",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MasaColors.TextPrimary,
+                )
+                Slider(
+                    value = moeCpuLayers.toFloat(),
+                    onValueChange = { moeCpuLayers = it.toInt() },
+                    valueRange = 0f..64f,
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Flash Attention (-fa on)", style = MaterialTheme.typography.labelMedium, color = MasaColors.TextPrimary)
+                        Text("يسرّع السياق الطويل ويقلّل استهلاك الذاكرة.", style = MaterialTheme.typography.labelSmall, color = MasaColors.TextSecondary)
+                    }
+                    Switch(checked = flashAttention, onCheckedChange = { flashAttention = it })
+                }
+
+                Text("ضغط ذاكرة السياق (KV Cache): $kvCacheQuant", style = MaterialTheme.typography.labelMedium, color = MasaColors.GoldSecondary)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("F16" to "F16 (دقة كاملة)", "Q8_0" to "Q8_0 (متوازن)", "Q4_0" to "Q4_0 (توفير عالٍ)").forEach { (key, label) ->
+                        FilterChip(
+                            selected = kvCacheQuant == key,
+                            onClick = { kvCacheQuant = key },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = MasaColors.Border)
 
                 Text("عدد المسارات (Threads): $threads", style = MaterialTheme.typography.labelSmall, color = MasaColors.TextPrimary)
                 Slider(value = threads.toFloat(), onValueChange = { threads = it.toInt() }, valueRange = 1f..10f, steps = 8)
@@ -699,6 +779,10 @@ private fun ModelSettingsDialog(
                             doryLoops = doryLoops,
                             thinkingMode = thinkingMode,
                             systemPrompt = systemPrompt,
+                            moeCpuOffload = moeCpuOffload,
+                            moeCpuLayers = moeCpuLayers,
+                            flashAttention = flashAttention,
+                            kvCacheQuant = kvCacheQuant,
                             activeProfile = ProfilePreset.CUSTOM,
                         ),
                     )

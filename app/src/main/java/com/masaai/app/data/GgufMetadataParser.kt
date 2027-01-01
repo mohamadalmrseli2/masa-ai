@@ -95,6 +95,8 @@ object GgufMetadataParser {
                         key.endsWith(".block_count") ||
                         key.endsWith(".context_length") ||
                         key.endsWith(".num_loops") ||
+                        key.endsWith(".expert_count") ||
+                        key.endsWith(".expert_used_count") ||
                         key.startsWith("tokenizer.chat_template")
 
                     if (keep) {
@@ -124,10 +126,24 @@ object GgufMetadataParser {
                     ?: kv.entries.firstOrNull { it.key.endsWith(".context_length") }?.value?.let { (it as? Number)?.toInt() }
                     ?: 4096
 
+                val expertCount = (kv["$arch.expert_count"] as? Number)?.toInt()
+                    ?: kv.entries.firstOrNull { it.key.endsWith(".expert_count") }?.value?.let { (it as? Number)?.toInt() }
+                    ?: 0
+
+                val expertUsedCount = (kv["$arch.expert_used_count"] as? Number)?.toInt()
+                    ?: kv.entries.firstOrNull { it.key.endsWith(".expert_used_count") }?.value?.let { (it as? Number)?.toInt() }
+                    ?: 0
+
                 val template = (kv["tokenizer.chat_template"] as? String).orEmpty()
                 val isDory = arch.contains("dory", ignoreCase = true) ||
                     rawName.contains("dory", ignoreCase = true) ||
                     file.name.contains("dory", ignoreCase = true)
+
+                val isMoe = expertCount > 1 ||
+                    arch.contains("moe", ignoreCase = true) ||
+                    rawName.contains("moe", ignoreCase = true) ||
+                    file.name.contains("moe", ignoreCase = true) ||
+                    Regex("[-_]a\\d+(?:\\.\\d+)?b", RegexOption.IGNORE_CASE).containsMatchIn(file.name)
 
                 val capabilities = analyzeCapabilities(
                     template = template,
@@ -135,6 +151,9 @@ object GgufMetadataParser {
                     hasVisionKeys = hasVisionKeys || (kv["clip.has_vision_encoder"] as? Boolean == true),
                     hasToolTemplateKey = hasToolTemplateKey,
                     isDory = isDory,
+                    isMoe = isMoe,
+                    expertCount = expertCount,
+                    expertUsedCount = expertUsedCount,
                 )
 
                 ParsedGgufMetadata(
@@ -166,6 +185,9 @@ object GgufMetadataParser {
         hasVisionKeys: Boolean,
         hasToolTemplateKey: Boolean,
         isDory: Boolean,
+        isMoe: Boolean,
+        expertCount: Int,
+        expertUsedCount: Int,
     ): GgufCapabilities {
         val lower = template.lowercase()
         val supportsTools = hasToolTemplateKey ||
@@ -194,6 +216,9 @@ object GgufMetadataParser {
             supportsThinking = supportsThinking,
             supportsVision = supportsVision,
             isDory = isDory,
+            isMoe = isMoe,
+            expertCount = expertCount,
+            expertUsedCount = expertUsedCount,
             hasChatTemplate = template.isNotBlank(),
             chatTemplatePreview = preview,
         )

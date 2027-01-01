@@ -1,35 +1,36 @@
 # سجل التقدم — Masa Ai
 
 ## المرحلة الحالية
-**المرحلة 1 (محدثة v1.2.0): إصلاح OpenCL GPU + التمرير التلقائي للشات + استيراد Local Dream ZIP + تخزين NPU Forge SDXL + 6 ثيمات داكنة ثنائية اللون وتحسينات الواجهة**
+**المرحلة 1+ (v1.3.0): Vulkan GPU + محرك نماذج MoE + معاينة الكود الحية في الشات + دمج OpenCode الأصلي + مزامنة Local Dream QAIRT 2.51.0 مع NPU Forge + 12 ثيماً متنوعاً**
 
 ---
 
 ## ما تم
-### المرحلة 1 (الأساس الكامل)
-- محركا `llama.cpp` الرسمي (`CPU` / `OpenCL` / `Hexagon`) و`Dory PR #32766` (`CPU`) داخل الـAPK.
-- قارئ ترويسة GGUF ثنائي، إعدادات لكل نموذج (شاملة حلقات Dory `1..4` ومستوى التفكير)، ملفات شخصية (`برمجة` / `شات` / `سريع`)، تحذير RAM، ضبط تلقائي لأسرع backend، وBenchmark مع مقارنة.
-- شات كامل بـStreaming، Markdown وتلوين كود، إرفاق ملفات وصور، سجل SQLite WAL مع بحث وتصدير، **الاستكمال الحرفي**، Foreground Service، حفظ واستعادة `prompt cache`، وتلخيص السياق.
-- السيرفر المحلي المتوافق مع OpenAI على `127.0.0.1` مع مفتاح محلي، ومراقبة RAM/الحرارة/البطارية/`tok/s`، حارس الحرارة والبطارية، سجل الأعطال، والنسخ الاحتياطي ZIP (شاملاً مفتاح توقيع APK).
+### المرحلة 1 (الأساس الكامل + إصلاحات v1.1 وv1.2)
+- محركا `llama.cpp` الرسمي (`CPU` / `Vulkan` / `OpenCL` / `Hexagon`) و`Dory PR #32766` (`CPU`) داخل الـAPK.
+- شات كامل بـStreaming، تمرير تلقائي ذكي بمرساة سفلية، Markdown وتلوين كود، الاستكمال الحرفي، Foreground Service، حفظ `prompt cache`، تلخيص السياق، سيرفر OpenAI محلي، حارس الحرارة والبطارية، ونسخ احتياطي ZIP.
+- دمج **Local Dream** + **NPU Forge** لتحويل `.safetensors` وتوليد الصور محلياً على NPU.
 
-### إصلاحات v1.1.0 على OnePlus 12 (تم التحقق منها على الجهاز)
-- **Hexagon NPU (`HTP0`):** يعمل على OnePlus 12 بسرعة `9.7–11.2 tok/s` عبر `--no-host --no-mmap` و`GGML_HEXAGON_HOSTBUF=0` و`GGML_HEXAGON_DMA64=1`.
-- **لوحة المفاتيح وزر الإرسال، الاستكمال الحرفي، شارة `mmproj`، وتعطيل التفكير في كل الرسائل.**
-
-### إصلاحات وتحسينات v1.2.0
-- **إصلاح OpenCL (Adreno GPU `kernel compile error err=-6`):** إزالة `--no-host` (الخاص بـHexagon) وإلغاء فرض `GGML_OPENCL_ADRENO_USE_LARGE_BUFFER=1`، وتمرير `TMPDIR` و`GGML_OPENCL_PIN_DRIVER_CORES=0`، مع إعادة محاولة تلقائية بالوضع الآمن (`GGML_OPENCL_SPLIT_PROGRAMS=1` + `GGML_OPENCL_DISABLE_FUSION=1` + مسح `opencl-cache`) عند حدوث `err=-6` قبل التفريغ الجزئي أو الرجوع إلى CPU.
-- **إصلاح التمرير التلقائي وترويسة الشات (`ChatScreen`):** إضافة مرساة سفلية (`chat_bottom_anchor`) تتابع التوليد المباشر بسلاسة دون القفز إلى أعلى الرسالة الطويلة، مع إيقاف تلقائي للمتابعة عند تمرير المستخدم للأعلى وزر عائم **«متابعة الكتابة بالأسفل»**، وإصلاح التفاف `tok/s` عمودياً بجانب أسماء النماذج الطويلة.
-- **إصلاح استيراد حزم QNN `.zip` في Local Dream (`LocalDreamEngine`):** استخراج مسطّح مطابق لـ`xororz/local-dream` مع وسم `npucustom`، وتوسيع الكشف ليدعم جميع ملفات `.bin`/`.mnn` ووسوم `SDXL`/`ANIMA` و`clip_2`/`text_encoder_2`، وتفعيل صلاحيات القراءة العالمية لمكتبات `qnn_runtime` لدعم FastRPC DSP.
-- **إصلاح مساحة تخزين NPU Forge لـSDXL (`ConvertService` + `NpuForgeScreen`):** تنظيف مجلدات العمل المؤقتة تلقائياً وبناء `SdxlVae` **قبل** نسخ ملف الـcheckpoint (6.5 GB) مما يوفّر ~8 GB إضافية لمصرّف `vae_decoder`، مع عرض المساحة الحرة مباشرة وخيار استيراد حزمة `SDXL VAE (.zip)`.
-- **تحسينات الواجهة + 6 ثيمات داكنة متناسقة بلونين (`Theme.kt` + `MasaMainApp` + `SystemScreen`):**
-  - 6 مجموعات ألوان داكنة متناسقة بلونين (`الماس السماوي والذهبي`، `أرجواني ووردي نيون`، `زمردي وذهبي دافئ`، `ياقوتي وأزرق جليدي`، `كوبالت وبرتقالي غروب`، `نعناعي ونيلي سماوي`) مع تبديل فوري وحفظ دائم.
-  - زر تبديل سريع للألوان في الشريط العلوي مع خط تدرج ثنائي اللون ولوحة اختيار سريعة، بالإضافة إلى بطاقة اختيار الألوان في تبويب «النظام» وتوحيد ألوان الأزرار والفقاعات عبر كل الشاشات.
+### إضافات وإصلاحات v1.3.0
+- **خلفية `Vulkan GPU` (`libggml-vulkan.so`):** بناء وتضمين خلفية Vulkan داخل `llama.cpp` الرسمي (مع `Khronos Vulkan-Headers/Hpp v1.4.372`) لإصلاح مشكلة استهلاك الذاكرة و`code=137`/`err=-6` في OpenCL على Adreno 750، مع إضافتها للضبط التلقائي وBenchmark، وتقليل تفريغ OpenCL الجزئي مع ضغط KV تلقائياً عند ضغط الذاكرة.
+- **محرك نماذج `MoE` وإدارة الذاكرة (`GgufMetadataParser` + `LlamaServerEngine` + `ModelsScreen`):**
+  - كشف تلقائي لنماذج MoE من ترويسة GGUF (`expert_count` و`expert_used_count`) وعرض شارة `MoE`.
+  - دعم `--cpu-moe` / `-ot .ffn_.*_exps.=CPU` و`--n-cpu-moe` + `Flash Attention (-fa on)` + ضغط ذاكرة السياق (`KV Cache Q8_0 / Q4_0`) مع تفعيل ذكي تلقائي للنماذج الضخمة.
+- **معاينة الكود الحية في المحادثة (`CodePreviewDialog` + `MarkdownRenderer`):**
+  - زر **«معاينة حية»** تلقائي فوق أكواد `HTML / CSS / JS / SVG` يفتح معاينة تفاعلية معزولة أوفلاين بملء الشاشة مع دمج تلقائي لملفات CSS/JS المرافقة، شريط أخطاء Console، وزر حفظ كـ`.html`.
+- **دمج `OpenCode` الأصلي على Android (`OpenCodeEngine` + `OpenCodeScreen`):**
+  - تضمين ثنائي `OpenCode v2.7.0` (نسخة Bionic ARM64 أصلية — `libmasa_opencode.so`) داخل تبويب **«الكود»**، مع ربط تلقائي بنموذج Masa Ai المحلي أوفلاين عبر `opencode.json` + دعم مفاتيح API الخارجية وإدارة مساحات العمل.
+- **إصلاح توافق NPU Forge مع Local Dream (`Failed init QNN model: unet`):**
+  - ترقية `Local Dream` المدمج في الـAPK إلى `v3.0.0-alpha.10` (`QAIRT 2.51.0`) وتحديث بصمة الاستخراج (`localdream_qnn_v300a10_qairt251`) حتى تتطابق وتتوافق تماماً مع مخرجات `NPU Forge v1.0.14` (`QAIRT 2.50.0`) وجميع حزم ZIP الأقدم.
+- **12 ثيماً متنوعاً (`Theme.kt`):**
+  - توسيع الثيمات إلى 12 خياراً: 8 ثيمات داكنة ثنائية اللون + 2 ثيم `AMOLED` أسود نقي (`#000000`) + 2 ثيم فاتح مريح للعين (`lightColorScheme`) مع لوحة اختيار قابلة للتمرير السريع.
 
 ## ما بقي
-- [x] التحقق من نجاح بناء APK `MasaAi-v1.2-debug-apk` على GitHub Actions (التشغيل [#53118129200](https://github.com/mohamadalmrseli2/masa-ai/actions/runs/53118129200)).
-- [ ] تجربة v1.2.0 على OnePlus 12 (OpenCL GPU، الشات، Local Dream ZIP، NPU Forge SDXL، والثيمات).
-- [ ] المرحلة 2 (وكيل HTML) والمراحل 3 و4 و5.
+- [ ] التحقق من نجاح بناء APK `MasaAi-v1.3-debug-apk` على GitHub Actions.
+- [ ] تجربة v1.3.0 على OnePlus 12 (Vulkan GPU، MoE، معاينة الكود، OpenCode، Local Dream مع مخرجات NPU Forge، والثيمات الـ12).
+- [ ] المراحل القادمة (توسيع وكيل HTML والمشاريع).
 
 ## الأخطاء والملاحظات
-- تم الحفاظ على قواعد `keepDebugSymbols` لجميع مكتبات `libQnn*.so` و`libggml-htp-*.so` وثنائيات Local Dream وNPU Forge في `app/build.gradle.kts`.
+- تم إضافة `libmasa_opencode.so` و`libggml-vulkan.so` إلى `keepDebugSymbols` في `app/build.gradle.kts` لحماية بيانات Bun الملحقة بملف OpenCode ومكتبة Vulkan.
+
 

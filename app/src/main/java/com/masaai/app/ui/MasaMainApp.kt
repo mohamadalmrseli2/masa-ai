@@ -20,13 +20,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.MonitorHeart
@@ -72,6 +74,7 @@ import com.masaai.app.ui.chat.ChatScreen
 import com.masaai.app.ui.imagegen.LocalDreamScreen
 import com.masaai.app.ui.models.ModelsScreen
 import com.masaai.app.ui.npuforge.NpuForgeScreen
+import com.masaai.app.ui.opencode.OpenCodeScreen
 import com.masaai.app.ui.server.LocalServerScreen
 import com.masaai.app.ui.system.SystemScreen
 import com.masaai.app.ui.theme.MasaAiTheme
@@ -92,6 +95,7 @@ fun MasaMainApp(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var imageSubTab by remember { mutableIntStateOf(0) } // 0 = Local Dream, 1 = NPU Forge
+    var systemSubTab by remember { mutableIntStateOf(0) } // 0 = System/Themes, 1 = Local OpenAI Server
     var showThemeSheet by remember { mutableStateOf(false) }
 
     val density = LocalDensity.current
@@ -111,7 +115,7 @@ fun MasaMainApp(
                     // Compact brand + live telemetry + quick dual-color theme switcher header
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        color = MasaColors.Surface.copy(alpha = 0.72f),
+                        color = MasaColors.Surface.copy(alpha = 0.85f),
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Row(
@@ -244,7 +248,7 @@ fun MasaMainApp(
                 }
             },
             bottomBar = {
-                // Hide bottom bar while soft keyboard is open so the chat text box + Send button stay right above the keyboard
+                // Hide bottom bar while soft keyboard is open so input box + Send button stay right above the keyboard
                 if (!isImeVisible) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         HorizontalDivider(color = MasaColors.Border.copy(alpha = 0.7f), thickness = 1.dp)
@@ -278,15 +282,15 @@ fun MasaMainApp(
                             NavigationBarItem(
                                 selected = selectedTab == 2,
                                 onClick = { selectedTab = 2 },
-                                icon = { Icon(Icons.Outlined.Image, contentDescription = "الصور") },
-                                label = { Text("الصور", fontWeight = if (selectedTab == 2) FontWeight.Bold else FontWeight.Normal) },
+                                icon = { Icon(Icons.Outlined.Code, contentDescription = "الكود") },
+                                label = { Text("الكود", fontWeight = if (selectedTab == 2) FontWeight.Bold else FontWeight.Normal) },
                                 colors = navColors,
                             )
                             NavigationBarItem(
                                 selected = selectedTab == 3,
                                 onClick = { selectedTab = 3 },
-                                icon = { Icon(Icons.Outlined.Dns, contentDescription = "السيرفر") },
-                                label = { Text("السيرفر", fontWeight = if (selectedTab == 3) FontWeight.Bold else FontWeight.Normal) },
+                                icon = { Icon(Icons.Outlined.Image, contentDescription = "الصور") },
+                                label = { Text("الصور", fontWeight = if (selectedTab == 3) FontWeight.Bold else FontWeight.Normal) },
                                 colors = navColors,
                             )
                             NavigationBarItem(
@@ -301,6 +305,12 @@ fun MasaMainApp(
                 }
             },
         ) { innerPadding ->
+            val subTabChipColors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = MasaColors.CyanPrimary.copy(alpha = 0.2f),
+                selectedLabelColor = MasaColors.CyanPrimary,
+                containerColor = MasaColors.Surface,
+                labelColor = MasaColors.TextSecondary,
+            )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -319,14 +329,8 @@ fun MasaMainApp(
                         engineSnapshot = engineSnapshot,
                         viewModel = viewModel,
                     )
-                    2 -> Column(modifier = Modifier.fillMaxSize()) {
-                        // Clean 2-tab switcher between Local Dream and NPU Forge
-                        val chipColors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MasaColors.CyanPrimary.copy(alpha = 0.2f),
-                            selectedLabelColor = MasaColors.CyanPrimary,
-                            containerColor = MasaColors.Surface,
-                            labelColor = MasaColors.TextSecondary,
-                        )
+                    2 -> OpenCodeScreen(viewModel = viewModel)
+                    3 -> Column(modifier = Modifier.fillMaxSize()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -344,7 +348,7 @@ fun MasaMainApp(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 },
-                                colors = chipColors,
+                                colors = subTabChipColors,
                                 modifier = Modifier.weight(1f),
                             )
                             FilterChip(
@@ -358,7 +362,7 @@ fun MasaMainApp(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 },
-                                colors = chipColors,
+                                colors = subTabChipColors,
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -373,24 +377,66 @@ fun MasaMainApp(
                             }
                         }
                     }
-                    3 -> LocalServerScreen(
-                        uiState = uiState,
-                        serverStatus = serverStatus,
-                        engineSnapshot = engineSnapshot,
-                        viewModel = viewModel,
-                    )
-                    4 -> SystemScreen(
-                        uiState = uiState,
-                        telemetry = telemetry,
-                        engineLogs = engineLogs,
-                        crashLogText = crashLogText,
-                        viewModel = viewModel,
-                    )
+                    4 -> Column(modifier = Modifier.fillMaxSize()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilterChip(
+                                selected = systemSubTab == 0,
+                                onClick = { systemSubTab = 0 },
+                                label = {
+                                    Text(
+                                        "النظام والألوان",
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                colors = subTabChipColors,
+                                modifier = Modifier.weight(1f),
+                            )
+                            FilterChip(
+                                selected = systemSubTab == 1,
+                                onClick = { systemSubTab = 1 },
+                                label = {
+                                    Text(
+                                        if (serverStatus.running) "السيرفر المحلي (يعمل ✓)" else "السيرفر المحلي (API)",
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                colors = subTabChipColors,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (systemSubTab == 0) {
+                                SystemScreen(
+                                    uiState = uiState,
+                                    telemetry = telemetry,
+                                    engineLogs = engineLogs,
+                                    crashLogText = crashLogText,
+                                    viewModel = viewModel,
+                                )
+                            } else {
+                                LocalServerScreen(
+                                    uiState = uiState,
+                                    serverStatus = serverStatus,
+                                    engineSnapshot = engineSnapshot,
+                                    viewModel = viewModel,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // Quick Dual-Color Theme Picker Bottom Sheet
+        // Quick 12-Theme Picker Bottom Sheet (Dark, Pure AMOLED, Light)
         if (showThemeSheet) {
             ModalBottomSheet(
                 onDismissRequest = { showThemeSheet = false },
@@ -399,6 +445,7 @@ fun MasaMainApp(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -414,13 +461,13 @@ fun MasaMainApp(
                         )
                         Column {
                             Text(
-                                text = "ألوان الواجهة (ثنائي اللون متناسق)",
+                                text = "ثيمات وألوان الواجهة (12 خياراً)",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MasaColors.TextPrimary,
                             )
                             Text(
-                                text = "اختر المزيج اللوني المفضل لديك ليُطبّق فوراً على كل الشاشات",
+                                text = "ثيمات داكنة ثنائية اللون، أسود AMOLED نقي، وثيمات فاتحة مريحة للعين",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MasaColors.TextSecondary,
                             )
@@ -460,7 +507,6 @@ fun MasaMainApp(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    // Dual-color swatch badge
                                     Box(
                                         modifier = Modifier
                                             .size(34.dp)
@@ -511,7 +557,7 @@ fun MasaMainApp(
                         }
                     }
 
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(18.dp))
                 }
             }
         }

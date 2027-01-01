@@ -222,7 +222,7 @@ fun SystemScreen(
                             color = MasaColors.CyanPrimary,
                         )
                         Text(
-                            text = "6 خيارات داكنة متناسقة بلونين — يمكنك أيضاً التبديل السريع من زر الألوان بالأعلى",
+                            text = "12 ثيماً متنوعاً (ثنائي داكن، AMOLED نقي، وفاتح) — يمكنك أيضاً التبديل السريع بالأعلى",
                             style = MaterialTheme.typography.labelSmall,
                             color = MasaColors.TextSecondary,
                         )

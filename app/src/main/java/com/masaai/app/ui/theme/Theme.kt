@@ -2,6 +2,7 @@ package com.masaai.app.ui.theme
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -18,6 +19,7 @@ data class MasaPalette(
     val id: String,
     val nameAr: String,
     val subtitleAr: String,
+    val isLight: Boolean = false,
     val background: Color,
     val surface: Color,
     val surfaceVariant: Color,
@@ -142,6 +144,122 @@ enum class MasaThemePreset(val palette: MasaPalette) {
             textSecondary = Color(0xFF93BCC4),
             border = Color(0xFF1E4350),
         ),
+    ),
+    CYBER_NEON(
+        MasaPalette(
+            id = "CYBER_NEON",
+            nameAr = "سايبربانك أصفر وبنفسجي",
+            subtitleAr = "طابع تقني نابض بالحيوية",
+            background = Color(0xFF0C0914),
+            surface = Color(0xFF171226),
+            surfaceVariant = Color(0xFF241D3B),
+            primary = Color(0xFFFACC15),
+            onPrimary = Color(0xFF241C02),
+            secondary = Color(0xFFC084FC),
+            onSecondary = Color(0xFF210A38),
+            userBubbleBg = Color(0xFF292142),
+            textPrimary = Color(0xFFFAF8FF),
+            textSecondary = Color(0xFFB7AED1),
+            border = Color(0xFF392E5C),
+        ),
+    ),
+    OBSIDIAN_COPPER(
+        MasaPalette(
+            id = "OBSIDIAN_COPPER",
+            nameAr = "أوكسيديان ونحاسي فاخر",
+            subtitleAr = "رمادي فحمي مع لمسة نحاسية",
+            background = Color(0xFF100E0D),
+            surface = Color(0xFF1C1816),
+            surfaceVariant = Color(0xFF2B2420),
+            primary = Color(0xFFE89A68),
+            onPrimary = Color(0xFF261206),
+            secondary = Color(0xFF93C5FD),
+            onSecondary = Color(0xFF0A1D36),
+            userBubbleBg = Color(0xFF30241D),
+            textPrimary = Color(0xFFFAF6F2),
+            textSecondary = Color(0xFFC4B6AA),
+            border = Color(0xFF42362F),
+        ),
+    ),
+    AMOLED_CYAN(
+        MasaPalette(
+            id = "AMOLED_CYAN",
+            nameAr = "AMOLED أسود نقي وسماوي",
+            subtitleAr = "أسود #000000 لتوفير البطارية",
+            background = Color(0xFF000000),
+            surface = Color(0xFF0B0E14),
+            surfaceVariant = Color(0xFF141A24),
+            primary = Color(0xFF00E5FF),
+            onPrimary = Color(0xFF001C21),
+            secondary = Color(0xFFFFD54F),
+            onSecondary = Color(0xFF241A00),
+            userBubbleBg = Color(0xFF0B2230),
+            textPrimary = Color(0xFFFFFFFF),
+            textSecondary = Color(0xFF9BA8B8),
+            border = Color(0xFF1E2A38),
+        ),
+    ),
+    AMOLED_EMERALD(
+        MasaPalette(
+            id = "AMOLED_EMERALD",
+            nameAr = "AMOLED أسود نقي وزمردي",
+            subtitleAr = "تباين حاد مع توفير OLED",
+            background = Color(0xFF000000),
+            surface = Color(0xFF09110E),
+            surfaceVariant = Color(0xFF11211B),
+            primary = Color(0xFF10B981),
+            onPrimary = Color(0xFF021F15),
+            secondary = Color(0xFF38BDF8),
+            onSecondary = Color(0xFF041C2B),
+            userBubbleBg = Color(0xFF0A261E),
+            textPrimary = Color(0xFFFFFFFF),
+            textSecondary = Color(0xFF94B8AB),
+            border = Color(0xFF1A362C),
+        ),
+    ),
+    DAYLIGHT_AZURE(
+        MasaPalette(
+            id = "DAYLIGHT_AZURE",
+            nameAr = "نهاري سماوي وذهبي (فاتح)",
+            subtitleAr = "ثيم فاتح واضح للإضاءة القوية",
+            isLight = true,
+            background = Color(0xFFF3F7FB),
+            surface = Color(0xFFFFFFFF),
+            surfaceVariant = Color(0xFFE5EEF8),
+            primary = Color(0xFF0284C7),
+            onPrimary = Color(0xFFFFFFFF),
+            secondary = Color(0xFFB45309),
+            onSecondary = Color(0xFFFFFFFF),
+            userBubbleBg = Color(0xFFDCEEFB),
+            textPrimary = Color(0xFF0F172A),
+            textSecondary = Color(0xFF475569),
+            border = Color(0xFFCBD5E1),
+            success = Color(0xFF059669),
+            warning = Color(0xFFD97706),
+            error = Color(0xFFDC2626),
+        ),
+    ),
+    PAPER_SAGE(
+        MasaPalette(
+            id = "PAPER_SAGE",
+            nameAr = "ورقي دافئ وزيتوني (فاتح)",
+            subtitleAr = "مريح جداً للقراءة والبرمجة الطويلة",
+            isLight = true,
+            background = Color(0xFFF8F5EE),
+            surface = Color(0xFFFFFDF9),
+            surfaceVariant = Color(0xFFEDE7DA),
+            primary = Color(0xFF0F766E),
+            onPrimary = Color(0xFFFFFFFF),
+            secondary = Color(0xFFC2410C),
+            onSecondary = Color(0xFFFFFFFF),
+            userBubbleBg = Color(0xFFDFEFEA),
+            textPrimary = Color(0xFF1C1917),
+            textSecondary = Color(0xFF57534E),
+            border = Color(0xFFD6CEC0),
+            success = Color(0xFF15803D),
+            warning = Color(0xFFB45309),
+            error = Color(0xFFB91C1C),
+        ),
     );
 
     companion object {
@@ -152,7 +270,7 @@ enum class MasaThemePreset(val palette: MasaPalette) {
 
 /**
  * Snapshot-backed dynamic color palette: changing [activePalette] recomposes the entire app
- * instantaneously with the chosen dual-color harmonious theme.
+ * instantaneously across dark, pure AMOLED, and light dual-color themes.
  */
 object MasaColors {
     var activePalette by mutableStateOf(MasaThemePreset.CYAN_GOLD.palette)
@@ -188,21 +306,39 @@ fun MasaAiTheme(
         MasaColors.activePalette = palette
     }
 
-    val colorScheme = darkColorScheme(
-        primary = palette.primary,
-        onPrimary = palette.onPrimary,
-        secondary = palette.secondary,
-        onSecondary = palette.onSecondary,
-        background = palette.background,
-        onBackground = palette.textPrimary,
-        surface = palette.surface,
-        onSurface = palette.textPrimary,
-        surfaceVariant = palette.surfaceVariant,
-        onSurfaceVariant = palette.textSecondary,
-        outline = palette.border,
-        error = palette.error,
-        onError = Color(0xFF2B0606),
-    )
+    val colorScheme = if (palette.isLight) {
+        lightColorScheme(
+            primary = palette.primary,
+            onPrimary = palette.onPrimary,
+            secondary = palette.secondary,
+            onSecondary = palette.onSecondary,
+            background = palette.background,
+            onBackground = palette.textPrimary,
+            surface = palette.surface,
+            onSurface = palette.textPrimary,
+            surfaceVariant = palette.surfaceVariant,
+            onSurfaceVariant = palette.textSecondary,
+            outline = palette.border,
+            error = palette.error,
+            onError = Color.White,
+        )
+    } else {
+        darkColorScheme(
+            primary = palette.primary,
+            onPrimary = palette.onPrimary,
+            secondary = palette.secondary,
+            onSecondary = palette.onSecondary,
+            background = palette.background,
+            onBackground = palette.textPrimary,
+            surface = palette.surface,
+            onSurface = palette.textPrimary,
+            surfaceVariant = palette.surfaceVariant,
+            onSurfaceVariant = palette.textSecondary,
+            outline = palette.border,
+            error = palette.error,
+            onError = Color(0xFF2B0606),
+        )
+    }
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         MaterialTheme(

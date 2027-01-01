@@ -253,7 +253,7 @@ class LocalDreamEngine(
 
     private fun prepareQnnRuntimeLibs(): File {
         val stampFile = File(qnnRuntimeDir, ".runtime_stamp")
-        val targetStamp = "localdream_qnn_v281"
+        val targetStamp = "localdream_qnn_v300a10_qairt251"
         val assetList = runCatching { context.assets.list("qnnlibs") }.getOrNull().orEmpty()
         if (assetList.isEmpty()) {
             // Fallback to nativeLibraryDir where NPU Forge's QNN libraries also live

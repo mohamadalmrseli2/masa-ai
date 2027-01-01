@@ -95,6 +95,7 @@ fun ChatScreen(
     var showHistorySheet by remember { mutableStateOf(false) }
     var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var exportAsJsonPending by remember { mutableStateOf(false) }
+    var previewPayload by remember { mutableStateOf<CodePreviewPayload?>(null) }
 
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
@@ -342,6 +343,7 @@ fun ChatScreen(
                                 viewModel.showBanner("تم نسخ الرسالة.")
                             },
                             onCodeCopied = { viewModel.showBanner("تم نسخ الكود.") },
+                            onPreviewCode = { previewPayload = it },
                             onEditUser = { editingMessage = msg },
                             onRegenerate = { viewModel.regenerateLastResponse() },
                             onResume = { viewModel.resumeMessage(msg.id) },
@@ -660,6 +662,15 @@ fun ChatScreen(
             },
         )
     }
+
+    // Live HTML/CSS/JS/SVG Code Preview Dialog
+    previewPayload?.let { payload ->
+        CodePreviewDialog(
+            payload = payload,
+            onDismiss = { previewPayload = null },
+            onSavedHtml = { msg -> viewModel.showBanner(msg) },
+        )
+    }
 }
 
 @Composable
@@ -669,6 +680,7 @@ private fun MessageBubble(
     isGenerating: Boolean,
     onCopy: () -> Unit,
     onCodeCopied: () -> Unit,
+    onPreviewCode: (CodePreviewPayload) -> Unit,
     onEditUser: () -> Unit,
     onRegenerate: () -> Unit,
     onResume: () -> Unit,
@@ -767,7 +779,11 @@ private fun MessageBubble(
                     message.status == MessageStatus.GENERATING -> "جاري التوليد..."
                     else -> "(رد فارغ)"
                 }
-                MarkdownContent(markdown = displayText, onCodeCopied = onCodeCopied)
+                MarkdownContent(
+                    markdown = displayText,
+                    onCodeCopied = onCodeCopied,
+                    onPreviewCode = onPreviewCode,
+                )
             }
 
             // Interrupted / Stopped Resume banner + prominent "أكمل" button!

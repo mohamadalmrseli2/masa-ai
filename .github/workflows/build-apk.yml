@@ -28,7 +28,7 @@ jobs:
         run: |
           SHA=$(git ls-remote https://github.com/ggml-org/llama.cpp.git refs/heads/master | awk '{print $1}')
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
-          SALT="${{ inputs.rebuild_engines == true && github.run_id || 'v1' }}"
+          SALT="${{ inputs.rebuild_engines == true && github.run_id || 'v2-vk' }}"
           echo "cache_key=llama-official-android-arm64-${SHA}-${SALT}" >> "$GITHUB_OUTPUT"
           echo "Official llama.cpp master SHA: ${SHA}"
 
@@ -39,7 +39,7 @@ jobs:
           path: engine-out/official
           key: ${{ steps.meta.outputs.cache_key }}
 
-      - name: Build official llama-server + Snapdragon backends (arm64-v8a)
+      - name: Build official llama-server + Snapdragon backends (CPU + OpenCL + Vulkan + Hexagon)
         if: steps.cache-official.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
@@ -48,6 +48,15 @@ jobs:
           cd engine-build/official/src
           git fetch --depth 1 origin "${{ steps.meta.outputs.sha }}"
           git checkout FETCH_HEAD
+
+          # Stage modern Khronos Vulkan C + C++ headers for Android arm64 GGML_VULKAN build
+          VK_TAG="v1.4.372"
+          git clone --depth 1 --branch "$VK_TAG" https://github.com/KhronosGroup/Vulkan-Headers.git /tmp/vk-headers
+          git clone --depth 1 --branch "$VK_TAG" https://github.com/KhronosGroup/Vulkan-Hpp.git /tmp/vk-hpp
+          mkdir -p vk-include
+          cp -r /tmp/vk-headers/include/* vk-include/
+          cp -r /tmp/vk-hpp/vulkan/* vk-include/vulkan/
+          rm -rf /tmp/vk-headers /tmp/vk-hpp
 
           IMAGE=$(python3 ggml/src/ggml-hexagon/toolchain.py image --target android)
           echo "Using Snapdragon Android toolchain container: ${IMAGE}"
@@ -63,10 +72,14 @@ jobs:
             -w /workspace \
             "${IMAGE}" \
             bash -euo pipefail -c '
+              VK_LIB="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/34/libvulkan.so"
               cmake --preset arm64-android-snapdragon-release \
                 -DCMAKE_PLATFORM_NO_VERSIONED_SONAME=ON \
                 -DANDROID_STL=c++_shared \
                 -DGGML_BACKEND_DL=ON \
+                -DGGML_VULKAN=ON \
+                -DVulkan_INCLUDE_DIR=/workspace/vk-include \
+                -DVulkan_LIBRARY="$VK_LIB" \
                 -DLLAMA_BUILD_TESTS=OFF \
                 -DLLAMA_BUILD_EXAMPLES=OFF \
                 -DLLAMA_BUILD_TOOLS=ON \
@@ -74,7 +87,7 @@ jobs:
                 -B /workspace/build-official
 
               cmake --build /workspace/build-official \
-                --target llama-server ggml-cpu ggml-opencl ggml-hexagon htp-v73 htp-v75 htp-v79 htp-v81 htp-v85 \
+                --target llama-server ggml-cpu ggml-opencl ggml-vulkan ggml-hexagon htp-v73 htp-v75 htp-v79 htp-v81 htp-v85 \
                 -j "$(nproc)"
 
               STRIP="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
@@ -82,7 +95,7 @@ jobs:
 
               cp -L /workspace/build-official/bin/llama-server /out/libmasa_llama_official.so
 
-              # Copy all built .so libraries (llama, mtmd, ggml, backends, adreno bin kernels, hexagon htp skels)
+              # Copy all built .so libraries (llama, mtmd, ggml, backends, adreno bin kernels, vulkan, hexagon htp skels)
               find /workspace/build-official -maxdepth 4 -type f -name "lib*.so" \
                 ! -path "*/CMakeFiles/*" \
                 -exec cp -L {} /out/ \;
@@ -257,40 +270,46 @@ jobs:
           name: engine-dory-arm64
           path: app/src/main/jniLibs/arm64-v8a
 
-      - name: Restore cached Local Dream + NPU Forge native packages
+      - name: Restore cached Local Dream + NPU Forge + OpenCode native packages
         id: cache-sd-npu
         uses: actions/cache@v4
         with:
           path: |
             .ci-sd-npu-cache
-          key: sd-localdream-v2.8.1-npuforge-v1.0.14-arm64-v1
+          key: sd-localdream-v3.0.0a10-npuforge-v1.0.14-opencode-v2.7.0-arm64-v1
 
-      - name: Fetch and stage Local Dream (v2.8.1) & NPU Forge (v1.0.14) binaries and assets
+      - name: Fetch and stage Local Dream (v3.0.0-alpha.10 / QAIRT 2.51), NPU Forge (v1.0.14) & OpenCode (v2.7.0)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p .ci-sd-npu-cache/jniLibs .ci-sd-npu-cache/assets
 
-          if [ ! -f .ci-sd-npu-cache/jniLibs/libstable_diffusion_core.so ] || [ ! -f .ci-sd-npu-cache/jniLibs/libqnncontextgen.so ]; then
+          if [ ! -f .ci-sd-npu-cache/jniLibs/libstable_diffusion_core.so ] || [ ! -f .ci-sd-npu-cache/jniLibs/libqnncontextgen.so ] || [ ! -f .ci-sd-npu-cache/jniLibs/libmasa_opencode.so ]; then
             TMP_DIR=$(mktemp -d)
-            echo "Downloading Local Dream v2.8.1 APK..."
+            echo "Downloading Local Dream v3.0.0-alpha.10 APK (QAIRT 2.51.0 runtime)..."
             curl -fL --retry 3 -o "$TMP_DIR/localdream.apk" \
-              "https://github.com/xororz/local-dream/releases/download/v2.8.1/LocalDream_armv8a_2.8.1.apk"
+              "https://github.com/xororz/local-dream/releases/download/v3.0.0-alpha.10/LocalDream_armv8a_3.0.0-alpha.10.apk"
 
             echo "Downloading NPU Forge v1.0.14 APK..."
             curl -fL --retry 3 -o "$TMP_DIR/npuforge.apk" \
               "https://github.com/AbrahamPaulJ/npuforge/releases/download/v1.0.14/npuforge-1.0.14.apk"
 
-            # Extract Local Dream core binary + QNN runtime libs + MNN base assets
-            unzip -q -j "$TMP_DIR/localdream.apk" "lib/arm64-v8a/libstable_diffusion_core.so" -d .ci-sd-npu-cache/jniLibs/
+            echo "Downloading OpenCode Bionic Android ARM64 v2.7.0..."
+            curl -fL --retry 3 -o ".ci-sd-npu-cache/jniLibs/libmasa_opencode.so" \
+              "https://github.com/bd-loser/opencode-bionic/releases/download/v2.7.0/opencode"
+            chmod +x ".ci-sd-npu-cache/jniLibs/libmasa_opencode.so"
+
+            # Extract Local Dream core binary + QAIRT 2.51.0 QNN runtime libs + MNN base assets
+            unzip -q -o -j "$TMP_DIR/localdream.apk" "lib/arm64-v8a/libstable_diffusion_core.so" -d .ci-sd-npu-cache/jniLibs/
             mkdir -p "$TMP_DIR/ld_assets"
             unzip -q "$TMP_DIR/localdream.apk" "assets/qnnlibs/*" "assets/cvtbase/*" -d "$TMP_DIR/ld_assets"
+            rm -rf .ci-sd-npu-cache/assets/qnnlibs .ci-sd-npu-cache/assets/cvtbase
             cp -r "$TMP_DIR/ld_assets/assets/qnnlibs" .ci-sd-npu-cache/assets/
             cp -r "$TMP_DIR/ld_assets/assets/cvtbase" .ci-sd-npu-cache/assets/
 
             # Extract NPU Forge QAIRT compiler binaries + QNN libs + graph templates
-            unzip -q -j "$TMP_DIR/npuforge.apk" \
+            unzip -q -o -j "$TMP_DIR/npuforge.apk" \
               "lib/arm64-v8a/libQnn*.so" \
               "lib/arm64-v8a/libcompiler_heap.so" \
               "lib/arm64-v8a/libcomponentconv.so" \
@@ -324,9 +343,11 @@ jobs:
           ls -lh app/src/main/jniLibs/arm64-v8a/
           ls -lh app/src/main/assets/
           test -f app/src/main/jniLibs/arm64-v8a/libmasa_llama_official.so
+          test -f app/src/main/jniLibs/arm64-v8a/libggml-vulkan.so
           test -f app/src/main/jniLibs/arm64-v8a/libstable_diffusion_core.so
           test -f app/src/main/jniLibs/arm64-v8a/libqnncontextgen.so
           test -f app/src/main/jniLibs/arm64-v8a/libtplconv.so
+          test -f app/src/main/jniLibs/arm64-v8a/libmasa_opencode.so
           test -d app/src/main/assets/qnnlibs
           test -d app/src/main/assets/template
           if [ "${{ needs.build-dory-engine.outputs.mode }}" = "pr-32766" ]; then
@@ -347,12 +368,12 @@ jobs:
           set -euo pipefail
           APK="app/build/outputs/apk/debug/app-debug.apk"
           ls -lh "$APK"
-          unzip -l "$APK" | grep "lib/arm64-v8a/" | head -n 45
-          cp "$APK" MasaAi-v1.2-debug.apk
+          unzip -l "$APK" | grep "lib/arm64-v8a/" | head -n 55
+          cp "$APK" MasaAi-v1.3-debug.apk
 
       - name: Upload Masa Ai APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MasaAi-v1.2-debug-apk
-          path: MasaAi-v1.2-debug.apk
+          name: MasaAi-v1.3-debug-apk
+          path: MasaAi-v1.3-debug.apk
           retention-days: 30

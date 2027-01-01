@@ -13,8 +13,8 @@ android {
         applicationId = "com.masaai.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.2.0"
+        versionCode = 5
+        versionName = "1.3.0"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -60,9 +60,10 @@ android {
         jniLibs {
             // Required so Android extracts executables into nativeLibraryDir with execute permissions.
             useLegacyPackaging = true
-            // Never strip Qualcomm QNN / Hexagon DSP skel libraries or embedded executables (stripping alters skel checksums).
+            // Never strip Qualcomm QNN / Hexagon DSP skel libraries or embedded executables (stripping alters skel checksums & Bun payloads).
             keepDebugSymbols += "**/libQnn*.so"
             keepDebugSymbols += "**/libggml-htp-*.so"
+            keepDebugSymbols += "**/libggml-vulkan.so"
             keepDebugSymbols += "**/libstable_diffusion_core.so"
             keepDebugSymbols += "**/libtplconv.so"
             keepDebugSymbols += "**/libcomponentconv.so"
@@ -72,6 +73,7 @@ android {
             keepDebugSymbols += "**/libgraphrec_record.so"
             keepDebugSymbols += "**/libcompiler_heap.so"
             keepDebugSymbols += "**/libmasa_llama_*.so"
+            keepDebugSymbols += "**/libmasa_opencode.so"
         }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"

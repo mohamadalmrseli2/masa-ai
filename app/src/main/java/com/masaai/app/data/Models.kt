@@ -26,6 +26,7 @@ enum class EngineChoice(val labelAr: String) {
 enum class BackendChoice(val labelAr: String) {
     AUTO("تلقائي (الأسرع)"),
     CPU("CPU"),
+    VULKAN("Vulkan (Adreno GPU)"),
     OPENCL("OpenCL (Adreno GPU)"),
     HEXAGON("Hexagon (NPU)"),
 }
@@ -86,6 +87,9 @@ data class GgufCapabilities(
     val supportsThinking: Boolean = false,
     val supportsVision: Boolean = false,
     val isDory: Boolean = false,
+    val isMoe: Boolean = false,
+    val expertCount: Int = 0,
+    val expertUsedCount: Int = 0,
     val hasChatTemplate: Boolean = false,
     val chatTemplatePreview: String = "",
 )
@@ -104,6 +108,10 @@ data class ModelSettings(
     val thinkingMode: ThinkingMode = ThinkingMode.MEDIUM,
     val activeProfile: ProfilePreset = ProfilePreset.CHAT,
     val detectedFastestBackend: BackendChoice? = null,
+    val moeCpuOffload: Boolean = false,
+    val moeCpuLayers: Int = 0,
+    val flashAttention: Boolean = true,
+    val kvCacheQuant: String = "F16", // F16, Q8_0, Q4_0
 ) {
     fun applyProfile(preset: ProfilePreset): ModelSettings = copy(
         activeProfile = preset,

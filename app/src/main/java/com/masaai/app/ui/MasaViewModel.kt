@@ -77,6 +77,7 @@ class MasaViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = container.modelRepository
     val engine = container.engine
     val localDreamEngine = container.localDreamEngine
+    val openCodeEngine = container.openCodeEngine
     val localServer = container.localServer
     val systemMonitor = container.systemMonitor
     val logStore = container.logStore
@@ -220,7 +221,11 @@ class MasaViewModel(application: Application) : AndroidViewModel(application) {
                     oldSettings.gpuLayers != newSettings.gpuLayers ||
                     oldSettings.contextSize != newSettings.contextSize ||
                     oldSettings.doryLoops != newSettings.doryLoops ||
-                    oldSettings.thinkingMode != newSettings.thinkingMode
+                    oldSettings.thinkingMode != newSettings.thinkingMode ||
+                    oldSettings.moeCpuOffload != newSettings.moeCpuOffload ||
+                    oldSettings.moeCpuLayers != newSettings.moeCpuLayers ||
+                    oldSettings.flashAttention != newSettings.flashAttention ||
+                    oldSettings.kvCacheQuant != newSettings.kvCacheQuant
                 )
 
             if (needsReload) {
@@ -310,8 +315,9 @@ class MasaViewModel(application: Application) : AndroidViewModel(application) {
                 val devices = engine.detectDevices()
                 val candidates = mutableListOf(BackendChoice.CPU)
                 if (!model.capabilities.isDory) {
-                    if (devices.any { it.backend == BackendChoice.OPENCL }) candidates += BackendChoice.OPENCL
                     if (devices.any { it.backend == BackendChoice.HEXAGON }) candidates += BackendChoice.HEXAGON
+                    if (devices.any { it.backend == BackendChoice.VULKAN }) candidates += BackendChoice.VULKAN
+                    if (devices.any { it.backend == BackendChoice.OPENCL }) candidates += BackendChoice.OPENCL
                 }
 
                 var bestBackend = BackendChoice.CPU
@@ -1168,7 +1174,50 @@ class MasaViewModel(application: Application) : AndroidViewModel(application) {
             saveActivePromptCache()
             engine.unloadModel()
             localDreamEngine.stopBackend()
+            openCodeEngine.stop()
             onReady()
+        }
+    }
+
+    // =========================================================
+    // OpenCode Embedded Coding Agent (Native Bionic ARM64)
+    // =========================================================
+
+    fun startOpenCode() {
+        viewModelScope.launch {
+            // Wire OpenCode to Masa Ai's local OpenAI server if enabled, or directly to internal llama-server /v1
+            val settings = _uiState.value.appSettings
+            val activeModel = engine.snapshot.value.activeModel
+            val baseUrl: String?
+            val apiKey: String?
+            if (localServer.status.value.running) {
+                baseUrl = "http://127.0.0.1:${localServer.status.value.port}/v1"
+                apiKey = settings.localServerApiKey
+            } else if (engine.internalBaseUrl != null) {
+                baseUrl = "${engine.internalBaseUrl}/v1"
+                apiKey = engine.internalApiKey
+            } else {
+                baseUrl = null
+                apiKey = null
+            }
+
+            val res = openCodeEngine.start(
+                localApiBaseUrl = baseUrl,
+                localApiKey = apiKey,
+                activeLocalModelName = activeModel?.name,
+            )
+            res.onSuccess {
+                showBanner("تم تشغيل OpenCode بنجاح وهو جاهز للبرمجة!")
+            }.onFailure { err ->
+                showBanner("تعذّر تشغيل OpenCode: ${err.message}", isError = true)
+            }
+        }
+    }
+
+    fun stopOpenCode() {
+        viewModelScope.launch {
+            openCodeEngine.stop()
+            showBanner("تم إيقاف خادم OpenCode.")
         }
     }
 }
