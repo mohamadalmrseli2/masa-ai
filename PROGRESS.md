@@ -26,7 +26,7 @@
   - توسيع الثيمات إلى 12 خياراً: 8 ثيمات داكنة ثنائية اللون + 2 ثيم `AMOLED` أسود نقي (`#000000`) + 2 ثيم فاتح مريح للعين (`lightColorScheme`) مع لوحة اختيار قابلة للتمرير السريع.
 
 ## ما بقي
-- [ ] التحقق من نجاح بناء APK `MasaAi-v1.3-debug-apk` على GitHub Actions.
+- [x] التحقق من نجاح بناء APK `MasaAi-v1.3-debug-apk` على GitHub Actions (التشغيل [#53167673842](https://github.com/mohamadalmrseli2/masa-ai/actions/runs/53167673842)).
 - [ ] تجربة v1.3.0 على OnePlus 12 (Vulkan GPU، MoE، معاينة الكود، OpenCode، Local Dream مع مخرجات NPU Forge، والثيمات الـ12).
 - [ ] المراحل القادمة (توسيع وكيل HTML والمشاريع).
 
