@@ -26,7 +26,7 @@
   - زر تبديل سريع للألوان في الشريط العلوي مع خط تدرج ثنائي اللون ولوحة اختيار سريعة، بالإضافة إلى بطاقة اختيار الألوان في تبويب «النظام» وتوحيد ألوان الأزرار والفقاعات عبر كل الشاشات.
 
 ## ما بقي
-- [ ] التحقق من نجاح بناء APK `MasaAi-v1.2-debug-apk` على GitHub Actions.
+- [x] التحقق من نجاح بناء APK `MasaAi-v1.2-debug-apk` على GitHub Actions (التشغيل [#53118129200](https://github.com/mohamadalmrseli2/masa-ai/actions/runs/53118129200)).
 - [ ] تجربة v1.2.0 على OnePlus 12 (OpenCL GPU، الشات، Local Dream ZIP، NPU Forge SDXL، والثيمات).
 - [ ] المرحلة 2 (وكيل HTML) والمراحل 3 و4 و5.
 
